@@ -1,6 +1,6 @@
 # Build the manager binary.
 # BUILDPLATFORM keeps the Go toolchain native; TARGETOS/TARGETARCH cross-compile for each image platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -24,7 +24,7 @@ COPY pkg/ pkg/
 # Build
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -a -o webhook cmd/webhook/main.go
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # ponytail: pinned digest can lag CVE fixes in apk repos; upgrade at build time to pick up patched packages
 RUN apk update && apk upgrade --no-cache && adduser -D -u 1000 webhook
 COPY --from=builder /workspace/webhook /bin/webhook
