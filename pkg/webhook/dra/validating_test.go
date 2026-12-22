@@ -198,9 +198,16 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 	userOwned := &resourceapi.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "shared-nic", Namespace: "default"},
 	}
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(own, userOwned).Build()
+	userFalse := &resourceapi.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "shared-nic-false",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "false"},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(own, userOwned, userFalse).Build()
 
-	ownName, userName, missingName := own.Name, userOwned.Name, "default-trainer-worker-hygon"
+	ownName, userName, userFalseName, missingName := own.Name, userOwned.Name, userFalse.Name, "default-trainer-worker-hygon"
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "trainer",
@@ -211,6 +218,7 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 			ResourceClaims: []corev1.PodResourceClaim{
 				{Name: ownName, ResourceClaimTemplateName: &ownName},
 				{Name: "nic", ResourceClaimTemplateName: &userName},
+				{Name: "nic-false", ResourceClaimTemplateName: &userFalseName},
 				{Name: missingName, ResourceClaimTemplateName: &missingName},
 			},
 		},
@@ -225,6 +233,9 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 	assert.NoError(t,
 		fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userName}, &resourceapi.ResourceClaimTemplate{}),
 		"templates without the DRA label must not be deleted")
+	assert.NoError(t,
+		fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userFalseName}, &resourceapi.ResourceClaimTemplate{}),
+		"templates with hami.io/dra!=true must not be deleted")
 }
 
 func TestValidatingHandle_DryRunKeepsClaims(t *testing.T) {

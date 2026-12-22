@@ -100,7 +100,7 @@ func (v *ValidatingAdmission) deleteResourceClaimTemplate(ctx context.Context, n
 		}
 		return
 	}
-	if _, ok := template.Labels[constants.DraLabel]; !ok {
+	if template.Labels[constants.DraLabel] != "true" {
 		return
 	}
 	err := v.Client.Delete(ctx, template, client.Preconditions{UID: &template.UID})
