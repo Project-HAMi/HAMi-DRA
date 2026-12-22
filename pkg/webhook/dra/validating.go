@@ -22,7 +22,6 @@ import (
 	"net/http"
 
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
-	"github.com/Project-HAMi/HAMi-DRA/pkg/utils"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -62,7 +61,7 @@ func (v *ValidatingAdmission) Handle(ctx context.Context, req admission.Request)
 
 	resourceClaimNameList := getResourceClaimName(pod)
 	for _, resourceClaimName := range resourceClaimNameList {
-		v.deleteResourceClaim(ctx, pod.Namespace, resourceClaimName, pod.Name)
+		v.deleteResourceClaim(ctx, pod.Namespace, resourceClaimName)
 	}
 
 	for _, templateName := range getResourceClaimTemplateName(pod) {
@@ -74,7 +73,7 @@ func (v *ValidatingAdmission) Handle(ctx context.Context, req admission.Request)
 
 // deleteResourceClaim deletes the claim only if the mutating webhook created it,
 // so user-managed claims shared by other Pods are left alone.
-func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace, name, podName string) {
+func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace, name string) {
 	claim := &resourceapi.ResourceClaim{}
 	if err := v.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, claim); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -82,9 +81,7 @@ func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace
 		}
 		return
 	}
-	hasDraLabel := claim.Labels != nil && claim.Labels[constants.DraLabel] == "true"
-	isLegacyOwned := utils.OwnsClaimName(name, namespace, podName)
-	if !hasDraLabel && !isLegacyOwned {
+	if claim.Labels[constants.DraLabel] != "true" {
 		return
 	}
 	err := v.Client.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})
