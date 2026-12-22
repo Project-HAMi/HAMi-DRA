@@ -234,11 +234,15 @@ func (a *MutatingAdmission) deleteResourceClaims(ctx context.Context, namespace 
 }
 
 func (a *MutatingAdmission) configs() []*config.DRADeviceConfig {
-	if len(a.DeviceConfigs) > 0 {
-		return a.DeviceConfigs
+	return activeDeviceConfigs(a.DeviceConfig, a.DeviceConfigs)
+}
+
+func activeDeviceConfigs(single *config.DRADeviceConfig, multi []*config.DRADeviceConfig) []*config.DRADeviceConfig {
+	if len(multi) > 0 {
+		return multi
 	}
-	if a.DeviceConfig != nil {
-		return []*config.DRADeviceConfig{a.DeviceConfig}
+	if single != nil {
+		return []*config.DRADeviceConfig{single}
 	}
 	return nil
 }

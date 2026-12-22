@@ -215,6 +215,8 @@ func Run(ctx context.Context, opts *options.Options) error {
 	validatingAdmission.Decoder = decoder
 	validatingAdmission.Client = hookManager.GetClient()
 	validatingAdmission.Reader = hookManager.GetAPIReader()
+	validatingAdmission.DeviceConfig = deviceConfig
+	validatingAdmission.DeviceConfigs = deviceConfigs
 	hookServer.Register("/validate", &webhook.Admission{Handler: validatingAdmission})
 
 	validatingAdmissionVolcano := &volcano.ValidatingAdmission{}

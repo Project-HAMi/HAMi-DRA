@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -398,6 +399,7 @@ func TestValidatingHandle_KeepsUnlabelledResourceClaimWithLegacyPrefix(t *testin
 			Labels:    map[string]string{constants.DraLabel: "true"},
 		},
 		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "trainer"}},
 			ResourceClaims: []corev1.PodResourceClaim{
 				podResourceClaim("gpu", hamiClaim.Name),
 				podResourceClaim("shared", userClaim.Name),
@@ -414,4 +416,63 @@ func TestValidatingHandle_KeepsUnlabelledResourceClaimWithLegacyPrefix(t *testin
 
 	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
 	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted even when matching legacy prefix")
+}
+
+func TestValidatingHandle_DeletesPreUpgradeResourceClaims(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+
+	// Pre-upgrade (v0.2.3) webhook claims: lack constants.DraLabel, but match exact generated name
+	preUpgradeClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-legacy-pod-main",
+			Namespace: "default",
+		},
+	}
+	preUpgradeSuffixedClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-legacy-pod-main-nvidia",
+			Namespace: "default",
+		},
+	}
+	userClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "shared-team-gpu",
+			Namespace: "default",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(preUpgradeClaim, preUpgradeSuffixedClaim, userClaim).Build()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "legacy-pod",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "main"}},
+			ResourceClaims: []corev1.PodResourceClaim{
+				podResourceClaim("main", preUpgradeClaim.Name),
+				podResourceClaim("main-nvidia", preUpgradeSuffixedClaim.Name),
+				podResourceClaim("shared", userClaim.Name),
+			},
+		},
+	}
+
+	v := &ValidatingAdmission{
+		Client:        fakeClient,
+		Reader:        fakeClient,
+		DeviceConfigs: []*config.DRADeviceConfig{{Vendor: "nvidia"}},
+	}
+	resp := v.Handle(context.Background(), newDeleteRequest(t, pod))
+	require.True(t, resp.Allowed)
+
+	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: preUpgradeClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "pre-upgrade webhook claim without DRA label should be deleted via exact generated name match")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: preUpgradeSuffixedClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "pre-upgrade suffixed webhook claim without DRA label should be deleted via exact generated name match")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted")
 }

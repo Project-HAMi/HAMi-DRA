@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -35,7 +36,9 @@ type ValidatingAdmission struct {
 	Decoder admission.Decoder
 	Client  client.Client
 	// Reader reads ResourceClaims and ResourceClaimTemplates directly from the API server to avoid a cluster-wide informer.
-	Reader client.Reader
+	Reader        client.Reader
+	DeviceConfig  *config.DRADeviceConfig
+	DeviceConfigs []*config.DRADeviceConfig
 }
 
 // Check if our ValidatingAdmission implements necessary interface
@@ -59,9 +62,10 @@ func (v *ValidatingAdmission) Handle(ctx context.Context, req admission.Request)
 	}
 	klog.V(5).Infof("Validating Pod(%s/%s) for request: %s", req.Namespace, pod.Name, req.Operation)
 
+	legacyOwned := legacyGeneratedClaimNames(pod, activeDeviceConfigs(v.DeviceConfig, v.DeviceConfigs))
 	resourceClaimNameList := getResourceClaimName(pod)
 	for _, resourceClaimName := range resourceClaimNameList {
-		v.deleteResourceClaim(ctx, pod.Namespace, resourceClaimName)
+		v.deleteResourceClaim(ctx, pod.Namespace, resourceClaimName, legacyOwned[resourceClaimName])
 	}
 
 	for _, templateName := range getResourceClaimTemplateName(pod) {
@@ -73,7 +77,7 @@ func (v *ValidatingAdmission) Handle(ctx context.Context, req admission.Request)
 
 // deleteResourceClaim deletes the claim only if the mutating webhook created it,
 // so user-managed claims shared by other Pods are left alone.
-func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace, name string) {
+func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace, name string, isLegacyOwned bool) {
 	claim := &resourceapi.ResourceClaim{}
 	if err := v.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, claim); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -81,13 +85,31 @@ func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace
 		}
 		return
 	}
-	if claim.Labels[constants.DraLabel] != "true" {
+	if claim.Labels[constants.DraLabel] != "true" && !isLegacyOwned {
 		return
 	}
 	err := v.Client.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})
 	if err != nil && !apierrors.IsNotFound(err) {
 		klog.Warningf("Failed to delete ResourceClaim %s/%s: %v", namespace, name, err)
 	}
+}
+
+// legacyGeneratedClaimNames returns the exact ResourceClaim names the mutating
+// webhook could have generated for pod, so pre-label (v0.2.3) claims are still
+// cleaned up on Pod deletion without matching arbitrary user claims by prefix.
+func legacyGeneratedClaimNames(pod *corev1.Pod, cfgs []*config.DRADeviceConfig) map[string]bool {
+	if pod.Name == "" {
+		return nil
+	}
+	names := make(map[string]bool, len(pod.Spec.Containers)*(len(cfgs)+1))
+	for i := range pod.Spec.Containers {
+		containerName := pod.Spec.Containers[i].Name
+		names[resourceClaimName(pod, containerName, nil)] = true
+		for _, cfg := range cfgs {
+			names[resourceClaimName(pod, containerName, cfg)] = true
+		}
+	}
+	return names
 }
 
 // deleteResourceClaimTemplate deletes the template only if the mutating webhook created it,
