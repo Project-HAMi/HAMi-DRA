@@ -209,7 +209,7 @@ func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Ob
 	case *resourceapi.ResourceClaimTemplate:
 		existing := &resourceapi.ResourceClaimTemplate{}
 		if getErr := reader.Get(ctx, key, existing); getErr == nil && existing.DeletionTimestamp == nil &&
-			existing.Labels[constants.DraLabel] != "" && equality.Semantic.DeepEqual(existing.Spec.Spec, want.Spec.Spec) {
+			existing.Labels[constants.DraLabel] == "true" && equality.Semantic.DeepEqual(existing.Spec.Spec, want.Spec.Spec) {
 			klog.V(4).Infof("Reusing ResourceClaimTemplate %s left by an earlier admission", key)
 			return nil
 		}
