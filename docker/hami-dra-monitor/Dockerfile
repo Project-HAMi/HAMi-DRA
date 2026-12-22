@@ -24,7 +24,7 @@ COPY pkg/ pkg/
 # Build
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -a -o monitor cmd/monitor/main.go
 
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # ponytail: pinned digest can lag CVE fixes in apk repos; upgrade at build time to pick up patched packages
 RUN apk update && apk upgrade --no-cache && adduser -D -u 1000 monitor
 COPY --from=builder /workspace/monitor /bin/monitor
