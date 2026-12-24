@@ -204,7 +204,8 @@ func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Ob
 	case *resourceapi.ResourceClaim:
 		existing := &resourceapi.ResourceClaim{}
 		if getErr := reader.Get(ctx, key, existing); getErr == nil && existing.DeletionTimestamp == nil &&
-			len(existing.Status.ReservedFor) == 0 && equality.Semantic.DeepEqual(existing.Spec, want.Spec) {
+			existing.Labels[constants.DraLabel] == "true" && len(existing.Status.ReservedFor) == 0 &&
+			equality.Semantic.DeepEqual(existing.Spec, want.Spec) {
 			klog.V(4).Infof("Reusing ResourceClaim %s left by an earlier admission", key)
 			return false, nil
 		}
