@@ -90,7 +90,7 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 
 	for i := range pod.Spec.Containers {
 		container := &pod.Spec.Containers[i]
-		rcNames, err := a.handleContainerWithCreated(ctx, container, pod, &createdList, asTemplate)
+		rcNames, err := a.handleContainer(ctx, container, pod, &createdList, asTemplate)
 		if err != nil {
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
@@ -249,12 +249,7 @@ func activeDeviceConfigs(single *config.DRADeviceConfig, multi []*config.DRADevi
 	return nil
 }
 
-func (a *MutatingAdmission) handleContainer(ctx context.Context, container *corev1.Container, pod *corev1.Pod, createdClaims []string, asTemplate bool) ([]string, error) {
-	created := append([]string(nil), createdClaims...)
-	return a.handleContainerWithCreated(ctx, container, pod, &created, asTemplate)
-}
-
-func (a *MutatingAdmission) handleContainerWithCreated(ctx context.Context, container *corev1.Container, pod *corev1.Pod, createdClaims *[]string, asTemplate bool) ([]string, error) {
+func (a *MutatingAdmission) handleContainer(ctx context.Context, container *corev1.Container, pod *corev1.Pod, createdClaims *[]string, asTemplate bool) ([]string, error) {
 	var rcNames []string
 	cleanup := func() {
 		a.deleteResourceClaims(ctx, pod.Namespace, *createdClaims, asTemplate)
