@@ -1301,3 +1301,31 @@ func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleDoesNotReuseTemplateWithFalseDraLabel(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:               admission.NewDecoder(sch),
+		Client:                fakeClient,
+		DeviceConfig:          defaultNvidiaDeviceConfig(),
+		ResourceClaimTemplate: true,
+	}
+	req := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), req).Allowed)
+
+	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	existing := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
+	existing.Labels[constants.DraLabel] = "false"
+	require.NoError(t, fakeClient.Update(context.Background(), existing))
+
+	resp := a.Handle(context.Background(), req)
+	require.False(t, resp.Allowed)
+	assert.Contains(t, resp.Result.Message, "delete it to admit the pod")
+
+	after := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), key, after), "the existing template must be left alone")
+	assert.Equal(t, "false", after.Labels[constants.DraLabel])
+}
