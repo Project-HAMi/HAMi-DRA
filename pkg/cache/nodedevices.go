@@ -41,11 +41,25 @@ type NodeDevices struct {
 
 type NodeDeviceInfo struct {
 	mu sync.RWMutex
-	// Devices is the concatenation of the devices of every ResourceSlice on the node.
+	// Devices is the concatenation of the devices of the newest-generation
+	// ResourceSlices per (Driver, Pool.Name) on the node.
 	Devices []*NodeDevice
-	// slices keeps the devices per ResourceSlice name, since a node can publish
-	// several slices (pools over 128 devices, several drivers, generation bumps).
-	slices map[string][]*NodeDevice
+	// slices keeps the devices and pool metadata per ResourceSlice name, since a
+	// node can publish several slices (pools over 128 devices, several drivers,
+	// generation bumps).
+	slices map[string]sliceEntry
+}
+
+type poolKey struct {
+	driver   string
+	poolName string
+}
+
+type sliceEntry struct {
+	driver     string
+	poolName   string
+	generation int64
+	devices    []*NodeDevice
 }
 
 type ClaimsCache struct {
@@ -183,9 +197,13 @@ func (n *NodeDevices) GetDevices(nodeName string) []*NodeDevice {
 }
 
 // setSliceDevices stores the devices of one ResourceSlice on a node, or removes
-// the slice when devices is nil, then rebuilds the node's device list and
-// recomputes usage from the cached claims. A node with no slices left is dropped.
-func (n *NodeDevices) setSliceDevices(nodeName, sliceName string, devices []*NodeDevice) {
+// the slice when devices is nil, then rebuilds the node's device list from the
+// highest Pool.Generation per (Driver, Pool.Name) and recomputes usage from
+// the cached claims. A node with no slices left is dropped.
+func (n *NodeDevices) setSliceDevices(nodeName string, slice *resourceapi.ResourceSlice, devices []*NodeDevice) {
+	if slice == nil {
+		return
+	}
 	n.update.Lock()
 	defer n.update.Unlock()
 	claims := n.GetAllClaims()
@@ -205,16 +223,29 @@ func (n *NodeDevices) setSliceDevices(nodeName, sliceName string, devices []*Nod
 	defer info.mu.Unlock()
 
 	if info.slices == nil {
-		info.slices = make(map[string][]*NodeDevice)
+		info.slices = make(map[string]sliceEntry)
 	}
 	if devices == nil {
-		delete(info.slices, sliceName)
+		delete(info.slices, slice.Name)
 	} else {
-		info.slices[sliceName] = devices
+		info.slices[slice.Name] = sliceEntry{
+			driver:     slice.Spec.Driver,
+			poolName:   slice.Spec.Pool.Name,
+			generation: slice.Spec.Pool.Generation,
+			devices:    devices,
+		}
 	}
 	if len(info.slices) == 0 {
 		delete(n.Nodes, nodeName)
 		return
+	}
+
+	newestGen := make(map[poolKey]int64)
+	for _, entry := range info.slices {
+		key := poolKey{driver: entry.driver, poolName: entry.poolName}
+		if cur, exists := newestGen[key]; !exists || entry.generation > cur {
+			newestGen[key] = entry.generation
+		}
 	}
 
 	names := make([]string, 0, len(info.slices))
@@ -224,7 +255,11 @@ func (n *NodeDevices) setSliceDevices(nodeName, sliceName string, devices []*Nod
 	sort.Strings(names)
 	info.Devices = make([]*NodeDevice, 0)
 	for _, name := range names {
-		for _, device := range info.slices[name] {
+		entry := info.slices[name]
+		if entry.generation < newestGen[poolKey{driver: entry.driver, poolName: entry.poolName}] {
+			continue
+		}
+		for _, device := range entry.devices {
 			// Devices of the other slices still hold their usage; it is recounted below.
 			device.CoresUsed, device.MemoryUsed = 0, 0
 			info.Devices = append(info.Devices, device)

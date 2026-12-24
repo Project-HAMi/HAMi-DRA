@@ -186,7 +186,7 @@ func (c *Cache) onAddSlice(obj interface{}) {
 	}
 	nodeName := *slice.Spec.NodeName
 	devices := c.ParseNodeDevice(slice)
-	c.NodeDevices.setSliceDevices(nodeName, slice.Name, devices)
+	c.NodeDevices.setSliceDevices(nodeName, slice, devices)
 	klog.V(4).Infof("Added ResourceSlice %s for node %s with %d devices", slice.Name, nodeName, len(devices))
 }
 
@@ -203,10 +203,10 @@ func (c *Cache) onUpdateSlice(oldObj, newObj interface{}) {
 	newNodeName := *newSlice.Spec.NodeName
 
 	if oldSlice.Spec.NodeName != nil && *oldSlice.Spec.NodeName != newNodeName {
-		c.NodeDevices.setSliceDevices(*oldSlice.Spec.NodeName, oldSlice.Name, nil)
+		c.NodeDevices.setSliceDevices(*oldSlice.Spec.NodeName, oldSlice, nil)
 	}
 
-	c.NodeDevices.setSliceDevices(newNodeName, newSlice.Name, c.ParseNodeDevice(newSlice))
+	c.NodeDevices.setSliceDevices(newNodeName, newSlice, c.ParseNodeDevice(newSlice))
 	klog.V(4).Infof("Updated ResourceSlice %s for node %s", newSlice.Name, newNodeName)
 }
 
@@ -227,7 +227,7 @@ func (c *Cache) onDeleteSlice(obj interface{}) {
 		return
 	}
 	nodeName := *slice.Spec.NodeName
-	c.NodeDevices.setSliceDevices(nodeName, slice.Name, nil)
+	c.NodeDevices.setSliceDevices(nodeName, slice, nil)
 
 	klog.V(4).Infof("Deleted ResourceSlice %s for node %s", slice.Name, nodeName)
 }

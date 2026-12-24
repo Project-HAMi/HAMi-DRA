@@ -910,3 +910,51 @@ func TestCache_ClaimBeforeSliceIsCounted(t *testing.T) {
 		t.Fatalf("usage must survive slice recreation, got %+v", devices)
 	}
 }
+
+func TestCache_SliceGenerationFiltering(t *testing.T) {
+	c := NewCacheWithClient(fake.NewSimpleClientset())
+
+	makeSlice := func(name, driver, poolName string, gen int64, devName, uuid string) *resourceapi.ResourceSlice {
+		s := createTestResourceSlice(name, "node-1", devName, uuid)
+		s.Spec.Driver = driver
+		s.Spec.Pool = resourceapi.ResourcePool{Name: poolName, Generation: gen}
+		return s
+	}
+
+	gen1 := makeSlice("node-1-nvidia-gen1", "gpu.nvidia.com", "node-1", 1, "gpu-0", "uuid-0")
+	gen2 := makeSlice("node-1-nvidia-gen2", "gpu.nvidia.com", "node-1", 2, "gpu-0", "uuid-0")
+	gen2Part2 := makeSlice("node-1-nvidia-gen2-b", "gpu.nvidia.com", "node-1", 2, "gpu-1", "uuid-1")
+	amdGen1 := makeSlice("node-1-amd-gen1", "gpu.amd.com", "node-1", 1, "amd-0", "amd-uuid-0")
+
+	claim := createTestResourceClaim("claim-1", "default", "node-1", "gpu-0", 30, 1024)
+	claim.Status.Allocation.Devices.Results[0].Driver = "gpu.nvidia.com"
+	c.NodeDevices.onAddClaim(claim)
+	c.onAddSlice(gen1)
+	c.onAddSlice(gen2)
+
+	// Only gen2 should be exposed, with the claim's usage intact.
+	devices := c.NodeDevices.GetDevices("node-1")
+	if len(devices) != 1 {
+		t.Fatalf("expected 1 device after gen2 supersedes gen1, got %d: %+v", len(devices), devices)
+	}
+	if devices[0].Name != "gpu-0" || devices[0].CoresUsed != 30 || devices[0].MemoryUsed != 1024 {
+		t.Fatalf("unexpected device state: %+v", devices[0])
+	}
+
+	// A second slice in the same newest generation (multi-slice pool) must be retained,
+	// and a different driver using the same Pool.Name at a lower generation must not be suppressed.
+	c.onAddSlice(gen2Part2)
+	c.onAddSlice(amdGen1)
+	devices = c.NodeDevices.GetDevices("node-1")
+	if len(devices) != 3 {
+		t.Fatalf("expected 3 devices (2 nvidia gen2 + 1 amd gen1), got %d: %+v", len(devices), devices)
+	}
+
+	// Deleting gen2 slices exposes gen1 again if it is still in cache.
+	c.onDeleteSlice(gen2)
+	c.onDeleteSlice(gen2Part2)
+	devices = c.NodeDevices.GetDevices("node-1")
+	if len(devices) != 2 {
+		t.Fatalf("expected 2 devices (nvidia gen1 + amd gen1) after deleting gen2, got %d", len(devices))
+	}
+}
