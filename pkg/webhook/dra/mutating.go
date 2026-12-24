@@ -81,7 +81,7 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 		return a.handleUpdate(req, pod)
 	}
 	needPatch := false
-	rcNameList := []string{}
+	createdList := []string{}
 	asTemplate := a.ResourceClaimTemplate
 	warnings := ExtendedResourceWarnings(ctx, a.Client, a.configs(), pod.Spec.Containers)
 	for _, w := range warnings {
@@ -90,14 +90,12 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 
 	for i := range pod.Spec.Containers {
 		container := &pod.Spec.Containers[i]
-		rcNames, err := a.handleContainer(ctx, container, pod, rcNameList, asTemplate)
+		rcNames, err := a.handleContainerWithCreated(ctx, container, pod, &createdList, asTemplate)
 		if err != nil {
-			a.deleteResourceClaims(ctx, pod.Namespace, append(rcNameList, rcNames...), asTemplate)
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 		for _, rcName := range rcNames {
 			needPatch = true
-			rcNameList = append(rcNameList, rcName)
 			container.Resources.Claims = append(container.Resources.Claims, corev1.ResourceClaim{Name: rcName})
 			podClaim := corev1.PodResourceClaim{Name: rcName}
 			if asTemplate {
@@ -121,7 +119,7 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	pod.Labels[constants.DraLabel] = "true"
 	marshaledBytes, err := json.Marshal(pod)
 	if err != nil {
-		a.deleteResourceClaims(ctx, pod.Namespace, rcNameList, asTemplate)
+		a.deleteResourceClaims(ctx, pod.Namespace, createdList, asTemplate)
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledBytes).WithWarnings(warnings...)
@@ -184,14 +182,18 @@ func newClaimObject(name, namespace string, spec resourceapi.ResourceClaimSpec, 
 	return &resourceapi.ResourceClaim{ObjectMeta: meta, Spec: spec}
 }
 
-// createClaimObject creates obj. The pod has no UID yet to own it, so when
-// the pod is rejected after this webhook (quota, another webhook) the object
-// stays behind under the name the pod gets again on retry. Such a leftover is
-// reused: not being deleted, not reserved by a pod, and with the same spec.
-func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Object) error {
+// createClaimObject creates obj and reports whether it was newly created.
+// The pod has no UID yet to own it, so when the pod is rejected after this
+// webhook (quota, another webhook) the object stays behind under the name the
+// pod gets again on retry. Such a leftover is reused: not being deleted, not
+// reserved by a pod, and with the same spec.
+func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Object) (bool, error) {
 	err := a.Client.Create(ctx, obj)
+	if err == nil {
+		return true, nil
+	}
 	if !apierrors.IsAlreadyExists(err) {
-		return err
+		return false, err
 	}
 	reader := a.Reader
 	if reader == nil {
@@ -204,17 +206,17 @@ func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Ob
 		if getErr := reader.Get(ctx, key, existing); getErr == nil && existing.DeletionTimestamp == nil &&
 			len(existing.Status.ReservedFor) == 0 && equality.Semantic.DeepEqual(existing.Spec, want.Spec) {
 			klog.V(4).Infof("Reusing ResourceClaim %s left by an earlier admission", key)
-			return nil
+			return false, nil
 		}
 	case *resourceapi.ResourceClaimTemplate:
 		existing := &resourceapi.ResourceClaimTemplate{}
 		if getErr := reader.Get(ctx, key, existing); getErr == nil && existing.DeletionTimestamp == nil &&
 			existing.Labels[constants.DraLabel] == "true" && equality.Semantic.DeepEqual(existing.Spec.Spec, want.Spec.Spec) {
 			klog.V(4).Infof("Reusing ResourceClaimTemplate %s left by an earlier admission", key)
-			return nil
+			return false, nil
 		}
 	}
-	return fmt.Errorf("%w; it is in use or asks for other devices, delete it to admit the pod", err)
+	return false, fmt.Errorf("%w; it is in use or asks for other devices, delete it to admit the pod", err)
 }
 
 func claimKind(asTemplate bool) string {
@@ -248,9 +250,14 @@ func activeDeviceConfigs(single *config.DRADeviceConfig, multi []*config.DRADevi
 }
 
 func (a *MutatingAdmission) handleContainer(ctx context.Context, container *corev1.Container, pod *corev1.Pod, createdClaims []string, asTemplate bool) ([]string, error) {
+	created := append([]string(nil), createdClaims...)
+	return a.handleContainerWithCreated(ctx, container, pod, &created, asTemplate)
+}
+
+func (a *MutatingAdmission) handleContainerWithCreated(ctx context.Context, container *corev1.Container, pod *corev1.Pod, createdClaims *[]string, asTemplate bool) ([]string, error) {
 	var rcNames []string
 	cleanup := func() {
-		a.deleteResourceClaims(ctx, pod.Namespace, append(createdClaims, rcNames...), asTemplate)
+		a.deleteResourceClaims(ctx, pod.Namespace, *createdClaims, asTemplate)
 	}
 
 	for _, cfg := range a.configs() {
@@ -315,9 +322,13 @@ func (a *MutatingAdmission) handleContainer(ctx context.Context, container *core
 		}
 
 		obj := newClaimObject(rcName, pod.Namespace, resourceclaim.Spec, asTemplate)
-		if err := a.createClaimObject(ctx, obj); err != nil {
+		created, err := a.createClaimObject(ctx, obj)
+		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create %s %s/%s: %w", claimKind(asTemplate), pod.Namespace, rcName, err)
+		}
+		if created {
+			*createdClaims = append(*createdClaims, rcName)
 		}
 		klog.V(4).Infof("Successfully created %s %s/%s", claimKind(asTemplate), pod.Namespace, rcName)
 		rcNames = append(rcNames, rcName)

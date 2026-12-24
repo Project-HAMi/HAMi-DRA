@@ -1329,3 +1329,65 @@ func TestHandleDoesNotReuseTemplateWithFalseDraLabel(t *testing.T) {
 	require.NoError(t, fakeClient.Get(context.Background(), key, after), "the existing template must be left alone")
 	assert.Equal(t, "false", after.Labels[constants.DraLabel])
 }
+
+func TestHandleRollbackSkipsReusedTemplates(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:               admission.NewDecoder(sch),
+		Client:                fakeClient,
+		DeviceConfig:          defaultNvidiaDeviceConfig(),
+		ResourceClaimTemplate: true,
+	}
+
+	// Pre-create container 1's template with hami.io/dra="true" and container 2's with "false".
+	reqOne := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), reqOne).Allowed)
+
+	reusedKey := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	reused := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, reused))
+
+	blocked := reused.DeepCopy()
+	blocked.ObjectMeta = metav1.ObjectMeta{
+		Name:      "default-trainer-sidecar-nvidia",
+		Namespace: "default",
+		Labels:    map[string]string{constants.DraLabel: "false"},
+	}
+	require.NoError(t, fakeClient.Create(context.Background(), blocked))
+
+	resName := corev1.ResourceName(a.DeviceConfig.ResourceCountName)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{
+					Name: "worker",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{resName: resource.MustParse("1")},
+					},
+				},
+				{
+					Name: "sidecar",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{resName: resource.MustParse("1")},
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(pod)
+	require.NoError(t, err)
+	resp := a.Handle(context.Background(), admission.Request{
+		AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: "default",
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		},
+	})
+	require.False(t, resp.Allowed)
+
+	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, &resourceapi.ResourceClaimTemplate{}),
+		"rollback must not delete a reused template it did not create")
+}
