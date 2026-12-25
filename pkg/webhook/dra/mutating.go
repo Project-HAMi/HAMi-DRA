@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -127,8 +128,16 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 
 // handleUpdate strips the converted resources again when a pod that already
 // got its claims is re-applied, since pod resources can't change after create.
+// For the same reason a resource the stored pod still has, such as a priority
+// from before it was converted, is kept.
 func (a *MutatingAdmission) handleUpdate(req admission.Request, pod *corev1.Pod) admission.Response {
-	if !stripConverted(pod.Spec.Containers, a.configs()) {
+	stored := &corev1.Pod{}
+	if len(req.OldObject.Raw) > 0 {
+		if err := json.Unmarshal(req.OldObject.Raw, stored); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	if !stripConverted(pod.Spec.Containers, stored.Spec.Containers, a.configs()) {
 		return admission.Allowed("")
 	}
 	marshaledBytes, err := json.Marshal(pod)
@@ -139,8 +148,9 @@ func (a *MutatingAdmission) handleUpdate(req admission.Request, pod *corev1.Pod)
 }
 
 // stripConverted removes the resources this webhook converts to claims from
-// containers that already hold claims, and reports whether any were found.
-func stripConverted(containers []corev1.Container, cfgs []*config.DRADeviceConfig) bool {
+// containers that already hold claims, unless the stored container has them too,
+// and reports whether any were found.
+func stripConverted(containers, stored []corev1.Container, cfgs []*config.DRADeviceConfig) bool {
 	found := false
 	for i := range containers {
 		res := &containers[i].Resources
@@ -151,6 +161,11 @@ func stripConverted(containers []corev1.Container, cfgs []*config.DRADeviceConfi
 			for _, name := range []string{cfg.ResourceCountName, cfg.ResourceCoreName, cfg.ResourceMemoryName, cfg.ResourceMemoryPercentageName, cfg.ResourcePriorityName} {
 				if name == "" {
 					continue
+				}
+				if i < len(stored) {
+					if _, ok := stored[i].Resources.Limits[corev1.ResourceName(name)]; ok {
+						continue
+					}
 				}
 				_, inLimits := res.Limits[corev1.ResourceName(name)]
 				_, inRequests := res.Requests[corev1.ResourceName(name)]
@@ -350,8 +365,9 @@ func ApplyTaskPriority(container *corev1.Container, cfg *config.DRADeviceConfig)
 	}
 	q, ok := container.Resources.Limits[name]
 	// MilliValue rounds 0.9999 up to 1000, AsScale reports the lost fraction.
-	if _, whole := q.AsScale(0); ok && (q.Sign() < 0 || !whole) {
-		return fmt.Errorf("%s must be a non-negative whole number, got %s", name, q.String())
+	// HAMi-core reads the value as an int, a larger one would overflow.
+	if _, whole := q.AsScale(0); ok && (q.Sign() < 0 || !whole || q.CmpInt64(math.MaxInt32) > 0) {
+		return fmt.Errorf("%s must be a whole number from 0 to %d, got %s", name, math.MaxInt32, q.String())
 	}
 	delete(container.Resources.Limits, name)
 	delete(container.Resources.Requests, name)

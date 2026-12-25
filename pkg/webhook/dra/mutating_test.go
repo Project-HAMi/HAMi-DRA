@@ -1454,7 +1454,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 		})
 	}
 
-	for _, bad := range []string{"-1", "500m", "0.9999"} {
+	for _, bad := range []string{"-1", "500m", "0.9999", "2147483648", "10E"} {
 		t.Run("rejects "+bad, func(t *testing.T) {
 			container := &corev1.Container{
 				Name: "bad",
@@ -1464,7 +1464,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 				}},
 			}
 			_, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
-			require.ErrorContains(t, err, "nvidia.com/priority must be a non-negative whole number")
+			require.ErrorContains(t, err, "nvidia.com/priority must be a whole number from 0 to")
 		})
 	}
 
@@ -1481,6 +1481,33 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 	})
 }
 
+// A pod admitted before the priority was converted still has it stored, and
+// the API server rejects any update that changes pod resources.
+func TestHandleUpdateKeepsStoredPriority(t *testing.T) {
+	deviceConfigs, err := (&config.Config{Nvidia: config.NvidiaConfig{ResourcePriority: "nvidia.com/priority"}}).DRADevices([]string{config.VendorNvidia})
+	require.NoError(t, err)
+	a := &MutatingAdmission{DeviceConfigs: deviceConfigs}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "c",
+		Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{"nvidia.com/priority": resource.MustParse("0")},
+			Claims: []corev1.ResourceClaim{{Name: "claim"}},
+		},
+	}}}}
+	stored, err := json.Marshal(pod)
+	require.NoError(t, err)
+	pod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"] = resource.MustParse("1")
+	reapplied, err := json.Marshal(pod)
+	require.NoError(t, err)
+
+	resp := a.handleUpdate(admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Object:    runtime.RawExtension{Raw: reapplied},
+		OldObject: runtime.RawExtension{Raw: stored},
+	}}, pod)
+	require.True(t, resp.Allowed)
+	assert.Equal(t, corev1.ResourceList{"nvidia.com/priority": resource.MustParse("0")}, pod.Spec.Containers[0].Resources.Limits)
+}
+
 func TestStripConvertedRemovesPriority(t *testing.T) {
 	deviceConfigs, err := (&config.Config{Nvidia: config.NvidiaConfig{ResourcePriority: "nvidia.com/priority"}}).DRADevices([]string{config.VendorNvidia})
 	require.NoError(t, err)
@@ -1491,6 +1518,6 @@ func TestStripConvertedRemovesPriority(t *testing.T) {
 			Claims: []corev1.ResourceClaim{{Name: "gpu"}},
 		},
 	}}
-	assert.True(t, stripConverted(containers, deviceConfigs))
+	assert.True(t, stripConverted(containers, nil, deviceConfigs))
 	assert.Empty(t, containers[0].Resources.Limits)
 }
