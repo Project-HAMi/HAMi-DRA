@@ -349,7 +349,8 @@ func ApplyTaskPriority(container *corev1.Container, cfg *config.DRADeviceConfig)
 		return nil
 	}
 	q, ok := container.Resources.Limits[name]
-	if ok && (q.Sign() < 0 || q.MilliValue()%1000 != 0) {
+	// MilliValue rounds 0.9999 up to 1000, AsScale reports the lost fraction.
+	if _, whole := q.AsScale(0); ok && (q.Sign() < 0 || !whole) {
 		return fmt.Errorf("%s must be a non-negative whole number, got %s", name, q.String())
 	}
 	delete(container.Resources.Limits, name)

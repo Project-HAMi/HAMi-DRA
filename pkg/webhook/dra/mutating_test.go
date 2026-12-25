@@ -1454,7 +1454,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 		})
 	}
 
-	for _, bad := range []string{"-1", "500m"} {
+	for _, bad := range []string{"-1", "500m", "0.9999"} {
 		t.Run("rejects "+bad, func(t *testing.T) {
 			container := &corev1.Container{
 				Name: "bad",
