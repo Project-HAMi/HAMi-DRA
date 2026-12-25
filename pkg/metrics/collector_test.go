@@ -17,14 +17,19 @@ limitations under the License.
 package metrics
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/Project-HAMi/HAMi-DRA/pkg/cache"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
+	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -320,5 +325,56 @@ vGPUDeviceCoreAllocated{devicebrand="NVIDIA",deviceidx="0",devicename="gpu0",dev
 	// additive, not a toggle: the new metrics are still emitted
 	if got := testutil.CollectAndCount(col, "hami_dra_gpu_memory_limit_bytes"); got != 1 {
 		t.Errorf("expected the new metric alongside the legacy ones, got %d", got)
+	}
+}
+
+func TestCollect_SkipsSupersededResourceSliceGenerations(t *testing.T) {
+	nodeName := "node1"
+	minor := int64(0)
+	makeSlice := func(name string, gen int64) *resourceapi.ResourceSlice {
+		return &resourceapi.ResourceSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: resourceapi.ResourceSliceSpec{
+				NodeName: &nodeName,
+				Driver:   "gpu.nvidia.com",
+				Pool:     resourceapi.ResourcePool{Name: nodeName, Generation: gen},
+				Devices: []resourceapi.Device{
+					{
+						Name: "gpu-0",
+						Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+							constants.DeviceAttributeUUID:        {StringValue: new("uuid-0")},
+							constants.DeviceAttributeProductName: {StringValue: new("V100")},
+							constants.DeviceAttributeMinor:       {IntValue: &minor},
+						},
+						Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
+							constants.DeviceCapacityCores:  {Value: resource.MustParse("100")},
+							constants.DeviceCapacityMemory: {Value: resource.MustParse("16Gi")},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	client := fake.NewSimpleClientset(makeSlice("node1-gpu-gen1", 1), makeSlice("node1-gpu-gen2", 2))
+	c := cache.NewCacheWithClient(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("failed to start cache: %v", err)
+	}
+	defer c.Stop()
+
+	reg := prometheus.NewRegistry()
+	col := NewCollector(c, false, (&config.Config{}).DeviceTypes())
+	if err := reg.Register(col); err != nil {
+		t.Fatalf("failed to register collector: %v", err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() must not fail with duplicate metrics for superseded generations: %v", err)
+	}
+	if len(mfs) != 4 {
+		t.Fatalf("expected 4 metric families, got %d", len(mfs))
 	}
 }
