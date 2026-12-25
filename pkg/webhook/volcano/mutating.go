@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -82,6 +83,17 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	// A re-applied job gets its device resources back, and since jobs are
 	// patched as JSON merge patches it loses the claims added at creation.
 	// Converting it again reuses the job's templates and restores the claims.
+	if req.Operation == admissionv1.Update {
+		stored := &vcv1alpha1.Job{}
+		if err := json.Unmarshal(req.OldObject.Raw, stored); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		if cfgs := keepStoredPriority(stored, a.configs()); cfgs != nil {
+			kept := *a
+			kept.DeviceConfigs = cfgs
+			a = &kept
+		}
+	}
 	rctNameList, created, err := a.convertJob(ctx, job)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
@@ -98,6 +110,29 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledBytes).WithWarnings(warnings...)
+}
+
+// keepStoredPriority returns cfgs without the priority resource when stored was
+// converted before the priority was, and nil otherwise. Volcano rejects task
+// changes, so such a job has to keep the resource when it is applied again.
+func keepStoredPriority(stored *vcv1alpha1.Job, cfgs []*config.DRADeviceConfig) []*config.DRADeviceConfig {
+	var kept []*config.DRADeviceConfig
+	found := false
+	for _, cfg := range cfgs {
+		c := *cfg
+		c.ResourcePriorityName = ""
+		kept = append(kept, &c)
+		for _, task := range stored.Spec.Tasks {
+			found = found || slices.ContainsFunc(task.Template.Spec.Containers, func(ctr corev1.Container) bool {
+				_, ok := ctr.Resources.Limits[corev1.ResourceName(cfg.ResourcePriorityName)]
+				return ok && len(ctr.Resources.Claims) > 0
+			})
+		}
+	}
+	if !found {
+		return nil
+	}
+	return kept
 }
 
 // convertJob moves the device resources of every task to templates and
@@ -238,6 +273,9 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 		resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Count = countQty.Value()
 
 		a.removeResource(container, countResourceName)
+		if err := dra.ApplyTaskPriority(container, cfg); err != nil {
+			return rctNames, created, err
+		}
 
 		if coreQty, ok := container.Resources.Limits[corev1.ResourceName(cfg.ResourceCoreName)]; ok {
 			converted, err := a.podPath().CoreCapacity(ctx, cfg, coreQty)
