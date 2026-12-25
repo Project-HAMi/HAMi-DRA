@@ -186,7 +186,7 @@ func newClaimObject(name, namespace string, spec resourceapi.ResourceClaimSpec, 
 // The pod has no UID yet to own it, so when the pod is rejected after this
 // webhook (quota, another webhook) the object stays behind under the name the
 // pod gets again on retry. Such a leftover is reused: not being deleted, not
-// reserved by a pod, and with the same spec.
+// reserved by a pod, and with the same spec. v0.2.3 left its claims unlabelled.
 func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Object) (bool, error) {
 	err := a.Client.Create(ctx, obj)
 	if err == nil {
@@ -204,8 +204,8 @@ func (a *MutatingAdmission) createClaimObject(ctx context.Context, obj client.Ob
 	case *resourceapi.ResourceClaim:
 		existing := &resourceapi.ResourceClaim{}
 		if getErr := reader.Get(ctx, key, existing); getErr == nil && existing.DeletionTimestamp == nil &&
-			existing.Labels[constants.DraLabel] == "true" && len(existing.Status.ReservedFor) == 0 &&
-			equality.Semantic.DeepEqual(existing.Spec, want.Spec) {
+			(existing.Labels[constants.DraLabel] == "true" || existing.Labels[constants.DraLabel] == "") &&
+			len(existing.Status.ReservedFor) == 0 && equality.Semantic.DeepEqual(existing.Spec, want.Spec) {
 			klog.V(4).Infof("Reusing ResourceClaim %s left by an earlier admission", key)
 			return false, nil
 		}

@@ -1267,6 +1267,24 @@ func TestHandleReusesLeftoverClaim(t *testing.T) {
 	}
 }
 
+func TestHandleReusesUnlabelledLeftoverClaim(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{Decoder: admission.NewDecoder(sch), Client: fakeClient, DeviceConfig: defaultNvidiaDeviceConfig()}
+	req := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), req).Allowed)
+
+	existing := &resourceapi.ResourceClaim{}
+	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
+	existing.Labels = nil
+	require.NoError(t, fakeClient.Update(context.Background(), existing))
+
+	resp := a.Handle(context.Background(), req)
+	require.True(t, resp.Allowed, "v0.2.3 leftover not reused: %v", resp.Result)
+}
+
 func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
 	for _, tc := range []struct {
@@ -1277,6 +1295,7 @@ func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 			c.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "trainer", UID: "uid-1"}}
 		}},
 		{"asks for other devices", func(c *resourceapi.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Count = 2 }},
+		{"labelled false", func(c *resourceapi.ResourceClaim) { c.Labels[constants.DraLabel] = "false" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sch := runtime.NewScheme()
