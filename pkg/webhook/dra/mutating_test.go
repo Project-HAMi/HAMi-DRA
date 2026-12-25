@@ -424,7 +424,7 @@ func TestHandleContainerMultipleVendors(t *testing.T) {
 		}},
 	}
 
-	names, err := admission.handleContainer(context.Background(), container, pod, nil, false)
+	names, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{
 		"default-mixed-workload-nvidia",
@@ -596,7 +596,7 @@ func TestHandleContainerRejectsFractionalCount(t *testing.T) {
 		"hygon.com/hcunum": resource.MustParse("500m"),
 	}}}
 
-	_, err = a.handleContainer(context.Background(), container, pod, nil, false)
+	_, err = a.handleContainer(context.Background(), container, pod, new([]string), false)
 	require.ErrorContains(t, err, "hygon.com/hcunum must be a whole number")
 	claims := &resourceapi.ResourceClaimList{}
 	require.NoError(t, fakeClient.List(context.Background(), claims))
@@ -767,7 +767,7 @@ func TestHandleContainerAMD(t *testing.T) {
 		}},
 	}
 
-	names, err := admission.handleContainer(context.Background(), container, pod, nil, false)
+	names, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"default-amd-rocm-amd"}, names)
 	assert.Empty(t, container.Resources.Limits)
@@ -798,7 +798,7 @@ func TestHandleContainerAMDNeedsReferenceComputeUnitsForCores(t *testing.T) {
 		corev1.ResourceName("amd.com/gpu"):      resource.MustParse("1"),
 		corev1.ResourceName("amd.com/gpucores"): resource.MustParse("25"),
 	}}}
-	_, err = admission.handleContainer(context.Background(), container, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}, nil, false)
+	_, err = admission.handleContainer(context.Background(), container, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}, new([]string), false)
 	assert.ErrorContains(t, err, "referenceComputeUnits")
 	claims := &resourceapi.ResourceClaimList{}
 	require.NoError(t, admission.Client.List(context.Background(), claims))
@@ -968,7 +968,7 @@ func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
 		"amd.com/gpumem-percentage": resource.MustParse("25"),
 		"amd.com/gpucores":          resource.MustParse("50"),
 	})
-	names, err := a.handleContainer(context.Background(), c, pod, nil, false)
+	names, err := a.handleContainer(context.Background(), c, pod, new([]string), false)
 	require.NoError(t, err)
 	assert.Empty(t, c.Resources.Limits)
 	claim := &resourceapi.ResourceClaim{}
@@ -1001,7 +1001,7 @@ func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
 		"amd.com/gpumem":            resource.MustParse("2000"),
 		"amd.com/gpumem-percentage": resource.MustParse("25"),
 	})
-	names, err = newAdmission(slices...).handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "abs", Namespace: "default"}}, nil, false)
+	names, err = newAdmission(slices...).handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "abs", Namespace: "default"}}, new([]string), false)
 	require.NoError(t, err)
 	assert.Empty(t, c.Resources.Limits)
 	assert.Len(t, names, 1)
@@ -1016,7 +1016,7 @@ func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
 		{"50", nil, "no gpu.amd.com devices are published"},
 	} {
 		c = container(corev1.ResourceList{"amd.com/gpu": resource.MustParse("1"), "amd.com/gpumem-percentage": resource.MustParse(tc.pct)})
-		_, err = newAdmission(tc.objs...).handleContainer(context.Background(), c, pod, nil, false)
+		_, err = newAdmission(tc.objs...).handleContainer(context.Background(), c, pod, new([]string), false)
 		assert.ErrorContains(t, err, tc.err, tc.pct)
 	}
 }
@@ -1068,7 +1068,7 @@ func TestHandleContainerAMDDerivesReferenceComputeUnits(t *testing.T) {
 			"amd.com/gpu":      resource.MustParse("1"),
 			"amd.com/gpucores": resource.MustParse("25"),
 		}}}
-		names, err := a.handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}, nil, false)
+		names, err := a.handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}, new([]string), false)
 		return a, names, err
 	}
 
@@ -1122,7 +1122,7 @@ func TestHandleContainerAMDComputeSharing(t *testing.T) {
 	run := func(sharing bool, limits corev1.ResourceList) []map[resourceapi.QualifiedName]resource.Quantity {
 		a := newAdmission(sharing, gpu)
 		c := &corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: limits}}
-		names, err := a.handleContainer(context.Background(), c, pod, nil, false)
+		names, err := a.handleContainer(context.Background(), c, pod, new([]string), false)
 		require.NoError(t, err)
 		claim := &resourceapi.ResourceClaim{}
 		require.NoError(t, a.Client.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, claim))
@@ -1173,13 +1173,13 @@ func TestHandleContainerAMDComputeSharing(t *testing.T) {
 	oldDriver.Spec.Devices[0].Capacity["computeUnits"] = cu
 	a := newAdmission(true, oldDriver)
 	c := &corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: limits("amd.com/gpumem", "2000")}}
-	_, err := a.handleContainer(context.Background(), c, pod, nil, false)
+	_, err := a.handleContainer(context.Background(), c, pod, new([]string), false)
 	assert.ErrorContains(t, err, "gpu.amd.com devices accept no fewer than 1 computeUnits")
 	claims := &resourceapi.ResourceClaimList{}
 	require.NoError(t, a.Client.List(context.Background(), claims))
 	assert.Empty(t, claims.Items, "a rejected conversion must not leave a claim behind")
 	c = &corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: limits("amd.com/gpumem", "2000", "amd.com/gpucores", "50")}}
-	_, err = a.handleContainer(context.Background(), c, pod, nil, false)
+	_, err = a.handleContainer(context.Background(), c, pod, new([]string), false)
 	assert.NoError(t, err, "a core request does not depend on compute sharing")
 }
 
@@ -1214,7 +1214,7 @@ func TestCheckComputeSharingSelectableDevices(t *testing.T) {
 			"amd.com/gpumem": resource.MustParse("2000"),
 		}}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default", Annotations: annotations}}
-		_, err := a.handleContainer(context.Background(), c, pod, nil, false)
+		_, err := a.handleContainer(context.Background(), c, pod, new([]string), false)
 		return err
 	}
 	const rejected = "accept no fewer than 1 computeUnits"
@@ -1267,6 +1267,24 @@ func TestHandleReusesLeftoverClaim(t *testing.T) {
 	}
 }
 
+func TestHandleReusesUnlabelledLeftoverClaim(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{Decoder: admission.NewDecoder(sch), Client: fakeClient, DeviceConfig: defaultNvidiaDeviceConfig()}
+	req := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), req).Allowed)
+
+	existing := &resourceapi.ResourceClaim{}
+	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
+	existing.Labels = nil
+	require.NoError(t, fakeClient.Update(context.Background(), existing))
+
+	resp := a.Handle(context.Background(), req)
+	require.True(t, resp.Allowed, "v0.2.3 leftover not reused: %v", resp.Result)
+}
+
 func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
 	for _, tc := range []struct {
@@ -1277,6 +1295,7 @@ func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 			c.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "trainer", UID: "uid-1"}}
 		}},
 		{"asks for other devices", func(c *resourceapi.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Count = 2 }},
+		{"labelled false", func(c *resourceapi.ResourceClaim) { c.Labels[constants.DraLabel] = "false" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sch := runtime.NewScheme()
@@ -1300,6 +1319,104 @@ func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
 			require.NoError(t, fakeClient.Get(context.Background(), key, &resourceapi.ResourceClaim{}), "the existing claim must be left alone")
 		})
 	}
+}
+
+func TestHandleDoesNotReuseTemplateWithFalseDraLabel(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:               admission.NewDecoder(sch),
+		Client:                fakeClient,
+		DeviceConfig:          defaultNvidiaDeviceConfig(),
+		ResourceClaimTemplate: true,
+	}
+	req := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), req).Allowed)
+
+	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	existing := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
+	existing.Labels[constants.DraLabel] = "false"
+	require.NoError(t, fakeClient.Update(context.Background(), existing))
+
+	resp := a.Handle(context.Background(), req)
+	require.False(t, resp.Allowed)
+	assert.Contains(t, resp.Result.Message, "delete it to admit the pod")
+
+	after := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), key, after), "the existing template must be left alone")
+	assert.Equal(t, "false", after.Labels[constants.DraLabel])
+}
+
+func TestHandleRollbackSkipsReusedTemplates(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:               admission.NewDecoder(sch),
+		Client:                fakeClient,
+		DeviceConfig:          defaultNvidiaDeviceConfig(),
+		ResourceClaimTemplate: true,
+	}
+
+	// Pre-create container 1's template with hami.io/dra="true" and container 2's with "false".
+	reqOne := newGPUPodCreateRequest(t, nil)
+	require.True(t, a.Handle(context.Background(), reqOne).Allowed)
+
+	reusedKey := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	reused := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, reused))
+
+	blocked := reused.DeepCopy()
+	blocked.ObjectMeta = metav1.ObjectMeta{
+		Name:      "default-trainer-sidecar-nvidia",
+		Namespace: "default",
+		Labels:    map[string]string{constants.DraLabel: "false"},
+	}
+	require.NoError(t, fakeClient.Create(context.Background(), blocked))
+
+	resName := corev1.ResourceName(a.DeviceConfig.ResourceCountName)
+	memName := corev1.ResourceName(a.DeviceConfig.ResourceMemoryName)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{
+					Name: "worker",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							resName: resource.MustParse("1"),
+							memName: resource.MustParse("1024"),
+						},
+					},
+				},
+				{
+					Name: "sidecar",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							resName: resource.MustParse("1"),
+							memName: resource.MustParse("1024"),
+						},
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(pod)
+	require.NoError(t, err)
+	resp := a.Handle(context.Background(), admission.Request{
+		AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: "default",
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		},
+	})
+	require.False(t, resp.Allowed)
+	assert.Contains(t, resp.Result.Message, "default-trainer-sidecar-nvidia")
+
+	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, &resourceapi.ResourceClaimTemplate{}),
+		"rollback must not delete a reused template it did not create")
 }
 
 func TestHandleContainerTaskPriority(t *testing.T) {
@@ -1330,7 +1447,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 					"nvidia.com/priority": resource.MustParse("1"),
 				}},
 			}
-			_, err := admission.handleContainer(context.Background(), container, pod, nil, false)
+			_, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 			require.NoError(t, err)
 			assert.Empty(t, container.Resources.Limits)
 			assert.Equal(t, []corev1.EnvVar{{Name: "CUDA_TASK_PRIORITY", Value: tc.want}}, container.Env)
@@ -1346,7 +1463,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 					"nvidia.com/priority": resource.MustParse(bad),
 				}},
 			}
-			_, err := admission.handleContainer(context.Background(), container, pod, nil, false)
+			_, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 			require.ErrorContains(t, err, "nvidia.com/priority must be a non-negative whole number")
 		})
 	}
@@ -1356,7 +1473,7 @@ func TestHandleContainerTaskPriority(t *testing.T) {
 			Name:      "cpu-only",
 			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/priority": resource.MustParse("1")}},
 		}
-		names, err := admission.handleContainer(context.Background(), container, pod, nil, false)
+		names, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 		require.NoError(t, err)
 		assert.Empty(t, names)
 		assert.Contains(t, container.Resources.Limits, corev1.ResourceName("nvidia.com/priority"))

@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,10 +87,18 @@ func TestValidatingHandle_DeletesResourceClaims(t *testing.T) {
 	require.NoError(t, scheme.AddToScheme(sch))
 
 	claimOne := &resourceapi.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-multi-gpu-one", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-multi-gpu-one",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
 	}
 	claimTwo := &resourceapi.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-multi-gpu-two", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-multi-gpu-two",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(claimOne, claimTwo).Build()
 
@@ -190,9 +199,16 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 	userOwned := &resourceapi.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "shared-nic", Namespace: "default"},
 	}
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(own, userOwned).Build()
+	userFalse := &resourceapi.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "shared-nic-false",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "false"},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(own, userOwned, userFalse).Build()
 
-	ownName, userName, missingName := own.Name, userOwned.Name, "default-trainer-worker-hygon"
+	ownName, userName, userFalseName, missingName := own.Name, userOwned.Name, userFalse.Name, "default-trainer-worker-hygon"
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "trainer",
@@ -203,6 +219,7 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 			ResourceClaims: []corev1.PodResourceClaim{
 				{Name: ownName, ResourceClaimTemplateName: &ownName},
 				{Name: "nic", ResourceClaimTemplateName: &userName},
+				{Name: "nic-false", ResourceClaimTemplateName: &userFalseName},
 				{Name: missingName, ResourceClaimTemplateName: &missingName},
 			},
 		},
@@ -217,13 +234,20 @@ func TestValidatingHandle_DeletesOnlyOwnResourceClaimTemplates(t *testing.T) {
 	assert.NoError(t,
 		fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userName}, &resourceapi.ResourceClaimTemplate{}),
 		"templates without the DRA label must not be deleted")
+	assert.NoError(t,
+		fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userFalseName}, &resourceapi.ResourceClaimTemplate{}),
+		"templates with hami.io/dra!=true must not be deleted")
 }
 
 func TestValidatingHandle_DryRunKeepsClaims(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
 	existing := &resourceapi.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-p-gpu", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-p-gpu",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(existing).Build()
 	pod := &corev1.Pod{
@@ -274,7 +298,13 @@ func TestValidatingHandle_DryRunKeepsTemplates(t *testing.T) {
 func TestValidatingHandle_KeepsUserManagedResourceClaims(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
-	own := &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "default-p-main", Namespace: "default"}}
+	own := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-p-main",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
+	}
 	shared := &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "team-shared-gpu", Namespace: "default"}}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(own, shared).Build()
 
@@ -343,14 +373,65 @@ func TestValidatingHandle_DeletesControllerGeneratedResourceClaims(t *testing.T)
 	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted")
 }
 
+func TestValidatingHandle_KeepsUnlabelledResourceClaimWithLegacyPrefix(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+
+	hamiClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-trainer-gpu",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
+	}
+	userClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-trainer-shared-gpu",
+			Namespace: "default",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(hamiClaim, userClaim).Build()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "trainer",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "trainer"}},
+			ResourceClaims: []corev1.PodResourceClaim{
+				podResourceClaim("gpu", hamiClaim.Name),
+				podResourceClaim("shared", userClaim.Name),
+			},
+		},
+	}
+
+	v := &ValidatingAdmission{Client: fakeClient, Reader: fakeClient}
+	resp := v.Handle(context.Background(), newDeleteRequest(t, pod))
+	require.True(t, resp.Allowed)
+
+	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: hamiClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "HAMi-generated claim with DRA label should be deleted")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted even when matching legacy prefix")
+}
+
 func TestValidatingHandle_DeletesPreUpgradeResourceClaims(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
 
-	// Pre-upgrade webhook claim: lacks constants.DraLabel, but has legacy namespace-pod- name prefix
+	// Pre-upgrade (v0.2.3) webhook claims: lack constants.DraLabel, but match exact generated name
 	preUpgradeClaim := &resourceapi.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "default-legacy-pod-main",
+			Namespace: "default",
+		},
+	}
+	preUpgradeSuffixedClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default-legacy-pod-main-nvidia",
 			Namespace: "default",
 		},
 	}
@@ -360,10 +441,8 @@ func TestValidatingHandle_DeletesPreUpgradeResourceClaims(t *testing.T) {
 			Namespace: "default",
 		},
 	}
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(preUpgradeClaim, userClaim).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(preUpgradeClaim, preUpgradeSuffixedClaim, userClaim).Build()
 
-	claimName := preUpgradeClaim.Name
-	userClaimName := userClaim.Name
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "legacy-pod",
@@ -371,20 +450,29 @@ func TestValidatingHandle_DeletesPreUpgradeResourceClaims(t *testing.T) {
 			Labels:    map[string]string{constants.DraLabel: "true"},
 		},
 		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "main"}},
 			ResourceClaims: []corev1.PodResourceClaim{
-				{Name: "main", ResourceClaimName: &claimName},
-				{Name: "shared", ResourceClaimName: &userClaimName},
+				podResourceClaim("main", preUpgradeClaim.Name),
+				podResourceClaim("main-nvidia", preUpgradeSuffixedClaim.Name),
+				podResourceClaim("shared", userClaim.Name),
 			},
 		},
 	}
 
-	v := &ValidatingAdmission{Client: fakeClient, Reader: fakeClient}
+	v := &ValidatingAdmission{
+		Client:        fakeClient,
+		Reader:        fakeClient,
+		DeviceConfigs: []*config.DRADeviceConfig{{Vendor: "nvidia"}},
+	}
 	resp := v.Handle(context.Background(), newDeleteRequest(t, pod))
 	require.True(t, resp.Allowed)
 
-	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: claimName}, &resourceapi.ResourceClaim{})
-	assert.True(t, apierrors.IsNotFound(err), "pre-upgrade webhook claim without DRA label should be deleted via legacy prefix match")
+	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: preUpgradeClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "pre-upgrade webhook claim without DRA label should be deleted via exact generated name match")
 
-	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaimName}, &resourceapi.ResourceClaim{})
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: preUpgradeSuffixedClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "pre-upgrade suffixed webhook claim without DRA label should be deleted via exact generated name match")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
 	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted")
 }
