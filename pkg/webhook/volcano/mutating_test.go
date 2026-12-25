@@ -682,3 +682,51 @@ func TestHandleTaskSetsTaskPriority(t *testing.T) {
 	assert.Empty(t, container.Resources.Limits)
 	assert.Equal(t, []corev1.EnvVar{{Name: "CUDA_TASK_PRIORITY", Value: "1"}}, container.Env)
 }
+
+// A job converted before the priority was keeps the resource on a re-apply,
+// Volcano rejects any change of its tasks.
+func TestHandleUpdateKeepsStoredPriority(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	require.NoError(t, vcv1alpha1.AddToScheme(sch))
+	newJob := func() *vcv1alpha1.Job {
+		return &vcv1alpha1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"},
+			Spec: vcv1alpha1.JobSpec{Tasks: []vcv1alpha1.TaskSpec{{Name: "t", Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+					"nvidia.com/gpu":      resource.MustParse("1"),
+					"nvidia.com/priority": resource.MustParse("0"),
+				}},
+			}}}}}}},
+		}
+	}
+	for name, priority := range map[string]string{"stored unconverted": "", "stored converted": "nvidia.com/priority"} {
+		t.Run(name, func(t *testing.T) {
+			a := &MutatingAdmission{
+				Decoder:      admission.NewDecoder(sch),
+				Client:       fake.NewClientBuilder().WithScheme(sch).Build(),
+				DeviceConfig: &config.DRADeviceConfig{ResourceCountName: "nvidia.com/gpu", ResourcePriorityName: priority, RequestName: "gpu"},
+			}
+			stored := newJob()
+			_, _, err := a.convertJob(context.Background(), stored)
+			require.NoError(t, err)
+			oldRaw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			raw, err := json.Marshal(newJob())
+			require.NoError(t, err)
+
+			a.DeviceConfig.ResourcePriorityName = "nvidia.com/priority"
+			resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Operation: admissionv1.Update,
+				Object:    runtime.RawExtension{Raw: raw},
+				OldObject: runtime.RawExtension{Raw: oldRaw},
+			}})
+			require.True(t, resp.Allowed, "%v", resp.Result)
+			patches, err := json.Marshal(resp.Patches)
+			require.NoError(t, err)
+			assert.Equal(t, priority != "", strings.Contains(string(patches), "CUDA_TASK_PRIORITY"))
+			assert.Equal(t, priority != "", strings.Contains(string(patches), `resources/limits"`), "the priority must only be removed when the stored job lacks it")
+		})
+	}
+}
