@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
+	"github.com/Project-HAMi/HAMi-DRA/pkg/webhook/dra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -197,7 +199,10 @@ func TestHandleTaskProcessesAllContainers(t *testing.T) {
 
 	rctNames, _, err := admission.handleTask(context.Background(), task, job)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"default-multi-multi-gpu-task-gpu-one", "default-multi-multi-gpu-task-gpu-two"}, rctNames)
+	assert.Equal(t, []string{
+		dra.ClaimName("", "default", "multi", "multi-gpu-task", "gpu-one"),
+		dra.ClaimName("", "default", "multi", "multi-gpu-task", "gpu-two"),
+	}, rctNames)
 
 	for _, i := range []int{0, 2} {
 		container := task.Template.Spec.Containers[i]
@@ -241,7 +246,7 @@ func TestHandleCleansUpTemplatesOnPartialFailure(t *testing.T) {
 	// A template with the second container's name already exists, so its
 	// Create fails after the first container's template was created.
 	existing := &resourceapi.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-leak-leak-task-gpu-two", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: dra.ClaimName("", "default", "leak", "leak-task", "gpu-two"), Namespace: "default"},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(existing).Build()
 
@@ -288,7 +293,7 @@ func TestHandleCleansUpTemplatesOnPartialFailure(t *testing.T) {
 	require.False(t, resp.Allowed, "request should fail when a template cannot be created")
 
 	err = fakeClient.Get(context.Background(),
-		client.ObjectKey{Namespace: "default", Name: "default-leak-leak-task-gpu-one"},
+		client.ObjectKey{Namespace: "default", Name: dra.ClaimName("", "default", "leak", "leak-task", "gpu-one")},
 		&resourceapi.ResourceClaimTemplate{})
 	assert.True(t, apierrors.IsNotFound(err), "template created before the failure should be deleted, got: %v", err)
 }
@@ -341,7 +346,54 @@ func TestHandleTaskSameTaskNameInTwoJobs(t *testing.T) {
 		require.NoError(t, err)
 		got = append(got, names...)
 	}
-	assert.Equal(t, []string{"default-job-a-worker-main", "default-job-b-worker-main"}, got)
+	assert.Equal(t, []string{
+		dra.ClaimName("", "default", "job-a", "worker", "main"),
+		dra.ClaimName("", "default", "job-b", "worker", "main"),
+	}, got)
+}
+
+func TestHandleTaskDottedAndCollidingNames(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	admission := &MutatingAdmission{
+		Client: fake.NewClientBuilder().WithScheme(sch).Build(),
+		DeviceConfig: &config.DRADeviceConfig{
+			ResourceCountName: "nvidia.com/gpu",
+			RequestName:       "gpu",
+			Vendor:            config.VendorNvidia,
+		},
+	}
+	run := func(jobName, taskName, containerName string) string {
+		job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: "default"}}
+		task := &vcv1alpha1.TaskSpec{
+			Name: taskName,
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: containerName,
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+					},
+				}},
+			}},
+		}
+		names, _, err := admission.handleTask(context.Background(), task, job)
+		require.NoError(t, err)
+		require.Len(t, names, 1)
+		assert.Empty(t, validation.IsDNS1123Label(names[0]), "template name must be a valid DNS-1123 label: %s", names[0])
+		return names[0]
+	}
+
+	dotted := run("train.v1", "worker", "main")
+	dashed := run("train-v1", "worker", "main")
+	assert.NotContains(t, dotted, ".")
+	assert.NotEqual(t, dotted, dashed)
+
+	splitA := run("x-y", "z", "c")
+	splitB := run("x", "y-z", "c")
+	splitC := run("x", "y", "z-c")
+	assert.NotEqual(t, splitA, splitB)
+	assert.NotEqual(t, splitB, splitC)
+	assert.NotEqual(t, splitA, splitC)
 }
 
 func TestHandleDryRunDoesNotCreateTemplates(t *testing.T) {
@@ -616,7 +668,7 @@ func TestHandleRollbackKeepsReusedTemplate(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
 	require.NoError(t, vcv1alpha1.AddToScheme(sch))
-	conflicting := &resourceapi.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "default-j-t2-c", Namespace: "default"}}
+	conflicting := &resourceapi.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: dra.ClaimName("", "default", "j", "t2", "c"), Namespace: "default"}}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(conflicting).Build()
 	mutating := &MutatingAdmission{
 		Decoder:      admission.NewDecoder(sch),
@@ -648,7 +700,7 @@ func TestHandleRollbackKeepsReusedTemplate(t *testing.T) {
 	}})
 	require.False(t, resp.Allowed)
 
-	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "default-j-t1-c"}, &resourceapi.ResourceClaimTemplate{})
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: dra.ClaimName("", "default", "j", "t1", "c")}, &resourceapi.ResourceClaimTemplate{})
 	assert.NoError(t, err, "a reused template must survive the rollback")
 }
 

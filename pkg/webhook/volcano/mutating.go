@@ -18,12 +18,10 @@ package volcano
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -201,7 +199,7 @@ func (a *MutatingAdmission) handleTask(ctx context.Context, task *vcv1alpha1.Tas
 	}
 	for i := range task.Template.Spec.Containers {
 		container := &task.Template.Spec.Containers[i]
-		names, newNames, err := a.handleContainerTemplate(ctx, container, job.Namespace, jobName+"-"+task.Name, jobOwner(job), task.Template.Annotations)
+		names, newNames, err := a.handleContainerTemplate(ctx, container, job.Namespace, jobName, task.Name, jobOwner(job), task.Template.Annotations)
 		rctNames = append(rctNames, names...)
 		created = append(created, newNames...)
 		if err != nil {
@@ -248,7 +246,7 @@ func jobOwner(job *vcv1alpha1.Job) string {
 	return job.GenerateName
 }
 
-func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, container *corev1.Container, namespace, name, owner string, annotations map[string]string) (rctNames, created []string, err error) {
+func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, container *corev1.Container, namespace, jobName, taskName, owner string, annotations map[string]string) (rctNames, created []string, err error) {
 	for _, cfg := range a.configs() {
 		countResourceName := corev1.ResourceName(cfg.ResourceCountName)
 		countQty, ok := container.Resources.Limits[countResourceName]
@@ -263,11 +261,7 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 			return rctNames, created, fmt.Errorf("%s must be a whole number, got %s", countResourceName, countQty.String())
 		}
 
-		raw := fmt.Sprintf("%s-%s-%s", namespace, name, container.Name)
-		if cfg.ClaimNameSuffix() != "" {
-			raw = fmt.Sprintf("%s-%s", raw, cfg.ClaimNameSuffix())
-		}
-		rctName := truncateDNS1123Label(raw)
+		rctName := dra.ClaimName(cfg.ClaimNameSuffix(), namespace, jobName, taskName, container.Name)
 		resourceclaimtemplate := a.buildResourceClaimTemplate(rctName, namespace, owner, cfg)
 
 		resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Count = countQty.Value()
@@ -324,22 +318,6 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 		rctNames = append(rctNames, rctName)
 	}
 	return rctNames, created, nil
-}
-
-const dns1123LabelMaxLength = 63
-
-func truncateDNS1123Label(name string) string {
-	if len(name) <= dns1123LabelMaxLength {
-		return name
-	}
-	h := sha256.Sum256([]byte(name))
-	suffix := fmt.Sprintf("-%x", h[:4])
-	prefixLen := dns1123LabelMaxLength - len(suffix)
-	prefix := strings.TrimRight(name[:prefixLen], "-")
-	if prefix == "" {
-		return strings.TrimLeft(suffix, "-")
-	}
-	return prefix + suffix
 }
 
 func (a *MutatingAdmission) buildResourceClaimTemplate(name, namespace, owner string, cfg *config.DRADeviceConfig) *resourceapi.ResourceClaimTemplate {

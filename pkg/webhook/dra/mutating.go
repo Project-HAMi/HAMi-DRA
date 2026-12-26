@@ -387,11 +387,48 @@ func ApplyTaskPriority(container *corev1.Container, cfg *config.DRADeviceConfig)
 // to PodResourceClaim.Name (and remains valid for ResourceClaim object names).
 const dns1123LabelMaxLength = 63
 
-func resourceClaimName(pod *corev1.Pod, containerName string, cfg *config.DRADeviceConfig) string {
-	rcName := fmt.Sprintf("%s-%s-%s", pod.Namespace, pod.Name, containerName)
-	if pod.Name == "" {
-		rcName = fmt.Sprintf("%s-%s-%s", pod.Namespace, rand.String(5), containerName)
+// ClaimName builds a DNS-1123 label from parts (such as namespace, pod, and
+// container) plus an optional vendor suffix. It appends an 8-hex-character
+// hash of the parts joined by "/" so different splits like ("x-y", "z") and
+// ("x", "y-z") never collide, and replaces dots with dashes so dotted
+// DNS-1123 subdomain names like "train.v1" stay valid labels.
+func ClaimName(suffix string, parts ...string) string {
+	h := sha256.Sum256([]byte(strings.Join(parts, "/")))
+	tail := fmt.Sprintf("-%x", h[:4])
+	if suffix != "" {
+		tail = fmt.Sprintf("%s-%s", tail, strings.ReplaceAll(suffix, ".", "-"))
 	}
+	base := strings.ReplaceAll(strings.Join(parts, "-"), ".", "-")
+	if len(base)+len(tail) <= dns1123LabelMaxLength {
+		return base + tail
+	}
+	maxBase := dns1123LabelMaxLength - len(tail)
+	if maxBase <= 0 {
+		return truncateDNS1123Label(base + tail)
+	}
+	prefix := strings.TrimRight(base[:maxBase], "-")
+	if prefix == "" {
+		return strings.TrimLeft(tail, "-")
+	}
+	return prefix + tail
+}
+
+func resourceClaimName(pod *corev1.Pod, containerName string, cfg *config.DRADeviceConfig) string {
+	owner := pod.Name
+	if owner == "" {
+		owner = rand.String(5)
+	}
+	suffix := ""
+	if cfg != nil {
+		suffix = cfg.ClaimNameSuffix()
+	}
+	return ClaimName(suffix, pod.Namespace, owner, containerName)
+}
+
+// legacyResourceClaimName matches the pre-hash name format used before this
+// change so ValidatingAdmission still cleans up unlabelled pre-upgrade claims.
+func legacyResourceClaimName(pod *corev1.Pod, containerName string, cfg *config.DRADeviceConfig) string {
+	rcName := fmt.Sprintf("%s-%s-%s", pod.Namespace, pod.Name, containerName)
 	if cfg != nil && cfg.ClaimNameSuffix() != "" {
 		rcName = fmt.Sprintf("%s-%s", rcName, cfg.ClaimNameSuffix())
 	}

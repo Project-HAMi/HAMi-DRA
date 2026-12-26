@@ -104,9 +104,9 @@ func legacyGeneratedClaimNames(pod *corev1.Pod, cfgs []*config.DRADeviceConfig) 
 	names := make(map[string]bool, len(pod.Spec.Containers)*(len(cfgs)+1))
 	for i := range pod.Spec.Containers {
 		containerName := pod.Spec.Containers[i].Name
-		names[resourceClaimName(pod, containerName, nil)] = true
+		names[legacyResourceClaimName(pod, containerName, nil)] = true
 		for _, cfg := range cfgs {
-			names[resourceClaimName(pod, containerName, cfg)] = true
+			names[legacyResourceClaimName(pod, containerName, cfg)] = true
 		}
 	}
 	return names
