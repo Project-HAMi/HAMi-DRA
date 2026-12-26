@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/Project-HAMi/HAMi-DRA/pkg/config"
 	"github.com/Project-HAMi/HAMi-DRA/pkg/constants"
+	"github.com/Project-HAMi/HAMi-DRA/pkg/webhook/dra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -197,7 +199,10 @@ func TestHandleTaskProcessesAllContainers(t *testing.T) {
 
 	rctNames, _, err := admission.handleTask(context.Background(), task, job)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"default-multi-multi-gpu-task-gpu-one", "default-multi-multi-gpu-task-gpu-two"}, rctNames)
+	assert.Equal(t, []string{
+		dra.ClaimName("", "default", "multi", "multi-gpu-task", "gpu-one"),
+		dra.ClaimName("", "default", "multi", "multi-gpu-task", "gpu-two"),
+	}, rctNames)
 
 	for _, i := range []int{0, 2} {
 		container := task.Template.Spec.Containers[i]
@@ -241,7 +246,7 @@ func TestHandleCleansUpTemplatesOnPartialFailure(t *testing.T) {
 	// A template with the second container's name already exists, so its
 	// Create fails after the first container's template was created.
 	existing := &resourceapi.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-leak-leak-task-gpu-two", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: dra.ClaimName("", "default", "leak", "leak-task", "gpu-two"), Namespace: "default"},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(existing).Build()
 
@@ -288,7 +293,7 @@ func TestHandleCleansUpTemplatesOnPartialFailure(t *testing.T) {
 	require.False(t, resp.Allowed, "request should fail when a template cannot be created")
 
 	err = fakeClient.Get(context.Background(),
-		client.ObjectKey{Namespace: "default", Name: "default-leak-leak-task-gpu-one"},
+		client.ObjectKey{Namespace: "default", Name: dra.ClaimName("", "default", "leak", "leak-task", "gpu-one")},
 		&resourceapi.ResourceClaimTemplate{})
 	assert.True(t, apierrors.IsNotFound(err), "template created before the failure should be deleted, got: %v", err)
 }
@@ -341,7 +346,54 @@ func TestHandleTaskSameTaskNameInTwoJobs(t *testing.T) {
 		require.NoError(t, err)
 		got = append(got, names...)
 	}
-	assert.Equal(t, []string{"default-job-a-worker-main", "default-job-b-worker-main"}, got)
+	assert.Equal(t, []string{
+		dra.ClaimName("", "default", "job-a", "worker", "main"),
+		dra.ClaimName("", "default", "job-b", "worker", "main"),
+	}, got)
+}
+
+func TestHandleTaskDottedAndCollidingNames(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	admission := &MutatingAdmission{
+		Client: fake.NewClientBuilder().WithScheme(sch).Build(),
+		DeviceConfig: &config.DRADeviceConfig{
+			ResourceCountName: "nvidia.com/gpu",
+			RequestName:       "gpu",
+			Vendor:            config.VendorNvidia,
+		},
+	}
+	run := func(jobName, taskName, containerName string) string {
+		job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: "default"}}
+		task := &vcv1alpha1.TaskSpec{
+			Name: taskName,
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: containerName,
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+					},
+				}},
+			}},
+		}
+		names, _, err := admission.handleTask(context.Background(), task, job)
+		require.NoError(t, err)
+		require.Len(t, names, 1)
+		assert.Empty(t, validation.IsDNS1123Label(names[0]), "template name must be a valid DNS-1123 label: %s", names[0])
+		return names[0]
+	}
+
+	dotted := run("train.v1", "worker", "main")
+	dashed := run("train-v1", "worker", "main")
+	assert.NotContains(t, dotted, ".")
+	assert.NotEqual(t, dotted, dashed)
+
+	splitA := run("x-y", "z", "c")
+	splitB := run("x", "y-z", "c")
+	splitC := run("x", "y", "z-c")
+	assert.NotEqual(t, splitA, splitB)
+	assert.NotEqual(t, splitB, splitC)
+	assert.NotEqual(t, splitA, splitC)
 }
 
 func TestHandleDryRunDoesNotCreateTemplates(t *testing.T) {
@@ -616,7 +668,7 @@ func TestHandleRollbackKeepsReusedTemplate(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
 	require.NoError(t, vcv1alpha1.AddToScheme(sch))
-	conflicting := &resourceapi.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "default-j-t2-c", Namespace: "default"}}
+	conflicting := &resourceapi.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: dra.ClaimName("", "default", "j", "t2", "c"), Namespace: "default"}}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(conflicting).Build()
 	mutating := &MutatingAdmission{
 		Decoder:      admission.NewDecoder(sch),
@@ -648,7 +700,7 @@ func TestHandleRollbackKeepsReusedTemplate(t *testing.T) {
 	}})
 	require.False(t, resp.Allowed)
 
-	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "default-j-t1-c"}, &resourceapi.ResourceClaimTemplate{})
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: dra.ClaimName("", "default", "j", "t1", "c")}, &resourceapi.ResourceClaimTemplate{})
 	assert.NoError(t, err, "a reused template must survive the rollback")
 }
 
@@ -729,4 +781,177 @@ func TestHandleUpdateKeepsStoredPriority(t *testing.T) {
 			assert.Equal(t, priority != "", strings.Contains(string(patches), `resources/limits"`), "the priority must only be removed when the stored job lacks it")
 		})
 	}
+}
+
+// A Volcano job created before the hash was added carries the old template name
+// in its stored spec. Re-applying it without claims must keep the exact stored
+// spec and reuse the existing template instead of creating a second one.
+func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	require.NoError(t, vcv1alpha1.AddToScheme(sch))
+
+	cfgs, err := (&config.Config{}).DRADevices([]string{config.VendorNvidia})
+	require.NoError(t, err)
+	cfg := cfgs[0]
+
+	type taskLayout struct {
+		name       string
+		containers []struct {
+			name    string
+			oldName string
+		}
+	}
+	tests := []struct {
+		name  string
+		tasks []taskLayout
+	}{
+		{
+			name: "suffixed legacy name",
+			tasks: []taskLayout{{
+				name: "t",
+				containers: []struct{ name, oldName string }{
+					{name: "c", oldName: "default-j-t-c-nvidia"},
+				},
+			}},
+		},
+		{
+			name: "unsuffixed legacy fallback with vendor config",
+			tasks: []taskLayout{{
+				name: "t",
+				containers: []struct{ name, oldName string }{
+					{name: "c", oldName: "default-j-t-c"},
+				},
+			}},
+		},
+		{
+			name: "two tasks with two containers each",
+			tasks: []taskLayout{
+				{
+					name: "t1",
+					containers: []struct{ name, oldName string }{
+						{name: "c1", oldName: "default-j-t1-c1-nvidia"},
+						{name: "c2", oldName: "default-j-t1-c2-nvidia"},
+					},
+				},
+				{
+					name: "t2",
+					containers: []struct{ name, oldName string }{
+						{name: "c1", oldName: "default-j-t2-c1"},
+						{name: "c2", oldName: "default-j-t2-c2-nvidia"},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &MutatingAdmission{
+				Decoder:      admission.NewDecoder(sch),
+				DeviceConfig: cfg,
+			}
+
+			var objs []client.Object
+			var wantNames []string
+			stored := &vcv1alpha1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "j",
+					Namespace: "default",
+					Labels:    map[string]string{constants.DraLabel: "true"},
+				},
+			}
+			reapplied := stored.DeepCopy()
+
+			for _, tl := range tt.tasks {
+				storedTask := vcv1alpha1.TaskSpec{Name: tl.name}
+				reappliedTask := vcv1alpha1.TaskSpec{Name: tl.name}
+				for _, c := range tl.containers {
+					oldName := c.oldName
+					tpl := a.buildResourceClaimTemplate(oldName, "default", "j", cfg)
+					tpl.Spec.Spec.Devices.Requests[0].Exactly.Count = 1
+					objs = append(objs, tpl)
+					wantNames = append(wantNames, oldName)
+
+					storedTask.Template.Spec.ResourceClaims = append(storedTask.Template.Spec.ResourceClaims, corev1.PodResourceClaim{
+						Name:                      oldName,
+						ResourceClaimTemplateName: &oldName,
+					})
+					storedTask.Template.Spec.Containers = append(storedTask.Template.Spec.Containers, corev1.Container{
+						Name: c.name,
+						Resources: corev1.ResourceRequirements{
+							Claims: []corev1.ResourceClaim{{Name: oldName}},
+						},
+					})
+					reappliedTask.Template.Spec.Containers = append(reappliedTask.Template.Spec.Containers, corev1.Container{
+						Name: c.name,
+						Resources: corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+						},
+					})
+				}
+				stored.Spec.Tasks = append(stored.Spec.Tasks, storedTask)
+				reapplied.Spec.Tasks = append(reapplied.Spec.Tasks, reappliedTask)
+			}
+
+			fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(objs...).Build()
+			a.Client = fakeClient
+
+			storedRaw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			reappliedRaw, err := json.Marshal(reapplied)
+			require.NoError(t, err)
+
+			resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Namespace: "default",
+				Operation: admissionv1.Update,
+				Object:    runtime.RawExtension{Raw: reappliedRaw},
+				OldObject: runtime.RawExtension{Raw: storedRaw},
+			}})
+			require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
+
+			want := admission.PatchResponseFromRaw(reappliedRaw, storedRaw)
+			assert.ElementsMatch(t, want.Patches, resp.Patches, "re-applied pre-upgrade job must keep the exact stored spec")
+
+			templates := &resourceapi.ResourceClaimTemplateList{}
+			require.NoError(t, fakeClient.List(context.Background(), templates))
+			var gotNames []string
+			for _, item := range templates.Items {
+				gotNames = append(gotNames, item.Name)
+			}
+			assert.ElementsMatch(t, wantNames, gotNames, "must keep only the stored templates without creating duplicates")
+		})
+	}
+
+	// New jobs created after the upgrade must still get the new hashed name.
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:      admission.NewDecoder(sch),
+		Client:       fakeClient,
+		DeviceConfig: cfg,
+	}
+	fresh := &vcv1alpha1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-job", Namespace: "default"},
+		Spec: vcv1alpha1.JobSpec{Tasks: []vcv1alpha1.TaskSpec{{
+			Name: "t",
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "c",
+					Resources: corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+					},
+				}},
+			}},
+		}}},
+	}
+	freshRaw, err := json.Marshal(fresh)
+	require.NoError(t, err)
+	createResp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default",
+		Operation: admissionv1.Create,
+		Object:    runtime.RawExtension{Raw: freshRaw},
+	}})
+	require.True(t, createResp.Allowed, "unexpected rejection: %v", createResp.Result)
+	newName := dra.ClaimName("nvidia", "default", "new-job", "t", "c")
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: newName}, &resourceapi.ResourceClaimTemplate{}))
 }

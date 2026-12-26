@@ -85,7 +85,7 @@ func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace
 		}
 		return
 	}
-	if claim.Labels[constants.DraLabel] != "true" && !isLegacyOwned {
+	if claim.Labels[constants.DraLabel] != "true" && (claim.Labels[constants.DraLabel] != "" || !isLegacyOwned) {
 		return
 	}
 	err := v.Client.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})
@@ -95,17 +95,20 @@ func (v *ValidatingAdmission) deleteResourceClaim(ctx context.Context, namespace
 }
 
 // legacyGeneratedClaimNames returns the exact ResourceClaim names the mutating
-// webhook could have generated for pod, so pre-label (v0.2.3) claims are still
-// cleaned up on Pod deletion without matching arbitrary user claims by prefix.
+// webhook could have generated for pod (both the current hashed format and the
+// pre-hash v0.2.3 format), so unlabelled webhook claims are still cleaned up
+// on Pod deletion without matching arbitrary user claims by prefix.
 func legacyGeneratedClaimNames(pod *corev1.Pod, cfgs []*config.DRADeviceConfig) map[string]bool {
 	if pod.Name == "" {
 		return nil
 	}
-	names := make(map[string]bool, len(pod.Spec.Containers)*(len(cfgs)+1))
+	names := make(map[string]bool, len(pod.Spec.Containers)*(len(cfgs)+1)*2)
 	for i := range pod.Spec.Containers {
 		containerName := pod.Spec.Containers[i].Name
+		names[legacyResourceClaimName(pod, containerName, nil)] = true
 		names[resourceClaimName(pod, containerName, nil)] = true
 		for _, cfg := range cfgs {
+			names[legacyResourceClaimName(pod, containerName, cfg)] = true
 			names[resourceClaimName(pod, containerName, cfg)] = true
 		}
 	}
