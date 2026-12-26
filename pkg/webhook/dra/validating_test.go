@@ -476,3 +476,75 @@ func TestValidatingHandle_DeletesPreUpgradeResourceClaims(t *testing.T) {
 	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
 	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted")
 }
+
+func TestValidatingHandle_DeletesReusedUnlabelledHashedClaim(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+
+	unsuffixedHashedName := ClaimName("", "default", "trainer", "worker")
+	suffixedHashedName := ClaimName("nvidia", "default", "trainer", "worker")
+	unsuffixedHashedClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      unsuffixedHashedName,
+			Namespace: "default",
+		},
+	}
+	suffixedHashedClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suffixedHashedName,
+			Namespace: "default",
+		},
+	}
+	optedOutHashedName := ClaimName("nvidia", "default", "trainer", "sidecar")
+	optedOutHashedClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      optedOutHashedName,
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "false"},
+		},
+	}
+	userClaim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "shared-team-gpu",
+			Namespace: "default",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(unsuffixedHashedClaim, suffixedHashedClaim, optedOutHashedClaim, userClaim).Build()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "trainer",
+			Namespace: "default",
+			Labels:    map[string]string{constants.DraLabel: "true"},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "worker"}, {Name: "sidecar"}},
+			ResourceClaims: []corev1.PodResourceClaim{
+				podResourceClaim(unsuffixedHashedName, unsuffixedHashedName),
+				podResourceClaim(suffixedHashedName, suffixedHashedName),
+				podResourceClaim(optedOutHashedName, optedOutHashedName),
+				podResourceClaim("shared", userClaim.Name),
+			},
+		},
+	}
+
+	v := &ValidatingAdmission{
+		Client:        fakeClient,
+		Reader:        fakeClient,
+		DeviceConfigs: []*config.DRADeviceConfig{{Vendor: "nvidia"}},
+	}
+	resp := v.Handle(context.Background(), newDeleteRequest(t, pod))
+	require.True(t, resp.Allowed)
+
+	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: unsuffixedHashedName}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "unlabelled reused unsuffixed hashed claim should be deleted via exact generated name match")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: suffixedHashedName}, &resourceapi.ResourceClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "unlabelled reused suffixed hashed claim should be deleted via exact generated name match")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: optedOutHashedName}, &resourceapi.ResourceClaim{})
+	assert.NoError(t, err, "claim explicitly labelled hami.io/dra=false must not be deleted even at a generated name")
+
+	err = fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: userClaim.Name}, &resourceapi.ResourceClaim{})
+	assert.NoError(t, err, "user-managed claim without DRA label must not be deleted")
+}
