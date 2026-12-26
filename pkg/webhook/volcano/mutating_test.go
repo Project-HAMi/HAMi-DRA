@@ -197,7 +197,7 @@ func TestHandleTaskProcessesAllContainers(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "multi", Namespace: "default"}}
 
-	rctNames, _, err := admission.handleTask(context.Background(), task, job)
+	rctNames, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		dra.ClaimName("", "default", "multi", "multi-gpu-task", "gpu-one"),
@@ -230,7 +230,7 @@ func TestHandleTaskRecordsGenerateNameAsOwner(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{GenerateName: "train-", Namespace: "default"}}
 
-	names, _, err := admission.handleTask(context.Background(), task, job)
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	require.Len(t, names, 1)
 	rct := &resourceapi.ResourceClaimTemplate{}
@@ -342,7 +342,7 @@ func TestHandleTaskSameTaskNameInTwoJobs(t *testing.T) {
 	var got []string
 	for _, jobName := range []string{"job-a", "job-b"} {
 		job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: "default"}}
-		names, _, err := admission.handleTask(context.Background(), newTask(), job)
+		names, _, err := admission.handleTask(context.Background(), newTask(), job, nil)
 		require.NoError(t, err)
 		got = append(got, names...)
 	}
@@ -376,7 +376,7 @@ func TestHandleTaskDottedAndCollidingNames(t *testing.T) {
 				}},
 			}},
 		}
-		names, _, err := admission.handleTask(context.Background(), task, job)
+		names, _, err := admission.handleTask(context.Background(), task, job, nil)
 		require.NoError(t, err)
 		require.Len(t, names, 1)
 		assert.Empty(t, validation.IsDNS1123Label(names[0]), "template name must be a valid DNS-1123 label: %s", names[0])
@@ -454,7 +454,7 @@ func TestHandleTaskUsesConfiguredCoreCapacityName(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
 
-	names, _, err := admission.handleTask(context.Background(), task, job)
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	require.Len(t, names, 1)
 
@@ -499,7 +499,7 @@ func TestHandleTaskComputeSharing(t *testing.T) {
 	// As on the Pod path, a driver that rounds 0 CUs up, or none published yet,
 	// rejects the job; only GPUs the task's annotations allow count.
 	run := func(annotations map[string]string, objs ...client.Object) error {
-		_, _, err := (&MutatingAdmission{Client: fake.NewClientBuilder().WithScheme(sch).WithObjects(objs...).Build(), DeviceConfig: cfgs[0]}).handleTask(context.Background(), slice(annotations), job)
+		_, _, err := (&MutatingAdmission{Client: fake.NewClientBuilder().WithScheme(sch).WithObjects(objs...).Build(), DeviceConfig: cfgs[0]}).handleTask(context.Background(), slice(annotations), job, nil)
 		return err
 	}
 	assert.ErrorContains(t, run(nil, gpu("old", 1)), "accept no fewer than 1 computeUnits")
@@ -519,7 +519,7 @@ func TestHandleTaskComputeSharing(t *testing.T) {
 			}}},
 		}}},
 	}
-	names, _, err := admission.handleTask(context.Background(), task, job)
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	require.Len(t, names, 2)
 
@@ -553,16 +553,16 @@ func TestHandleTaskReusesLeftoverTemplate(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
 
-	names, _, err := admission.handleTask(context.Background(), newTask(), job)
+	names, _, err := admission.handleTask(context.Background(), newTask(), job, nil)
 	require.NoError(t, err)
-	_, _, err = admission.handleTask(context.Background(), newTask(), job)
+	_, _, err = admission.handleTask(context.Background(), newTask(), job, nil)
 	require.NoError(t, err, "the job's own leftover template must be reused")
 
 	rct := &resourceapi.ResourceClaimTemplate{}
 	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, rct))
 	rct.Annotations[constants.DraOwnerAnnotation] = "someone-else"
 	require.NoError(t, fakeClient.Update(context.Background(), rct))
-	_, _, err = admission.handleTask(context.Background(), newTask(), job)
+	_, _, err = admission.handleTask(context.Background(), newTask(), job, nil)
 	require.ErrorContains(t, err, "delete it to admit the job")
 }
 
@@ -607,7 +607,7 @@ func TestHandleTaskConvertsLikeThePodPath(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
 
-	names, _, err := admission.handleTask(context.Background(), task, job)
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	assert.Empty(t, task.Template.Spec.Containers[0].Resources.Limits, "every converted resource must be stripped")
 	rct := &resourceapi.ResourceClaimTemplate{}
@@ -647,13 +647,13 @@ func TestConvertJobOnUpdate(t *testing.T) {
 		}}},
 	}
 	created := applied.DeepCopy()
-	_, _, err := a.convertJob(context.Background(), created)
+	_, _, err := a.convertJob(context.Background(), created, nil)
 	require.NoError(t, err)
 
 	keptClaims := created.DeepCopy()
 	keptClaims.Spec.Tasks[0].Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
 	for name, job := range map[string]*vcv1alpha1.Job{"claims lost by the merge patch": applied.DeepCopy(), "claims kept": keptClaims} {
-		_, _, err := a.convertJob(context.Background(), job)
+		_, _, err := a.convertJob(context.Background(), job, nil)
 		require.NoError(t, err, name)
 		assert.Equal(t, created.Spec, job.Spec, "%s: the update must end up as the created job", name)
 	}
@@ -687,7 +687,7 @@ func TestHandleRollbackKeepsReusedTemplate(t *testing.T) {
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
 	// The existing job "j" already uses this template.
 	task := newTask("t1")
-	_, _, err := mutating.handleTask(context.Background(), &task, job)
+	_, _, err := mutating.handleTask(context.Background(), &task, job, nil)
 	require.NoError(t, err)
 
 	job.Spec.Tasks = []vcv1alpha1.TaskSpec{newTask("t1"), newTask("t2")}
@@ -728,7 +728,7 @@ func TestHandleTaskSetsTaskPriority(t *testing.T) {
 	}
 	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"}}
 
-	_, _, err := admission.handleTask(context.Background(), task, job)
+	_, _, err := admission.handleTask(context.Background(), task, job, nil)
 	require.NoError(t, err)
 	container := task.Template.Spec.Containers[0]
 	assert.Empty(t, container.Resources.Limits)
@@ -761,7 +761,7 @@ func TestHandleUpdateKeepsStoredPriority(t *testing.T) {
 				DeviceConfig: &config.DRADeviceConfig{ResourceCountName: "nvidia.com/gpu", ResourcePriorityName: priority, RequestName: "gpu"},
 			}
 			stored := newJob()
-			_, _, err := a.convertJob(context.Background(), stored)
+			_, _, err := a.convertJob(context.Background(), stored, nil)
 			require.NoError(t, err)
 			oldRaw, err := json.Marshal(stored)
 			require.NoError(t, err)
@@ -816,15 +816,6 @@ func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
 			}},
 		},
 		{
-			name: "unsuffixed legacy fallback with vendor config",
-			tasks: []taskLayout{{
-				name: "t",
-				containers: []struct{ name, oldName string }{
-					{name: "c", oldName: "default-j-t-c"},
-				},
-			}},
-		},
-		{
 			name: "two tasks with two containers each",
 			tasks: []taskLayout{
 				{
@@ -837,7 +828,7 @@ func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
 				{
 					name: "t2",
 					containers: []struct{ name, oldName string }{
-						{name: "c1", oldName: "default-j-t2-c1"},
+						{name: "c1", oldName: "default-j-t2-c1-nvidia"},
 						{name: "c2", oldName: "default-j-t2-c2-nvidia"},
 					},
 				},
