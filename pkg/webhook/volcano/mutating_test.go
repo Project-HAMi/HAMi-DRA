@@ -795,45 +795,143 @@ func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
 	require.NoError(t, err)
 	cfg := cfgs[0]
 
-	oldName := "default-j-t-c-nvidia"
+	type taskLayout struct {
+		name       string
+		containers []struct {
+			name    string
+			oldName string
+		}
+	}
+	tests := []struct {
+		name  string
+		tasks []taskLayout
+	}{
+		{
+			name: "suffixed legacy name",
+			tasks: []taskLayout{{
+				name: "t",
+				containers: []struct{ name, oldName string }{
+					{name: "c", oldName: "default-j-t-c-nvidia"},
+				},
+			}},
+		},
+		{
+			name: "unsuffixed legacy fallback with vendor config",
+			tasks: []taskLayout{{
+				name: "t",
+				containers: []struct{ name, oldName string }{
+					{name: "c", oldName: "default-j-t-c"},
+				},
+			}},
+		},
+		{
+			name: "two tasks with two containers each",
+			tasks: []taskLayout{
+				{
+					name: "t1",
+					containers: []struct{ name, oldName string }{
+						{name: "c1", oldName: "default-j-t1-c1-nvidia"},
+						{name: "c2", oldName: "default-j-t1-c2-nvidia"},
+					},
+				},
+				{
+					name: "t2",
+					containers: []struct{ name, oldName string }{
+						{name: "c1", oldName: "default-j-t2-c1"},
+						{name: "c2", oldName: "default-j-t2-c2-nvidia"},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &MutatingAdmission{
+				Decoder:      admission.NewDecoder(sch),
+				DeviceConfig: cfg,
+			}
+
+			var objs []client.Object
+			var wantNames []string
+			stored := &vcv1alpha1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "j",
+					Namespace: "default",
+					Labels:    map[string]string{constants.DraLabel: "true"},
+				},
+			}
+			reapplied := stored.DeepCopy()
+
+			for _, tl := range tt.tasks {
+				storedTask := vcv1alpha1.TaskSpec{Name: tl.name}
+				reappliedTask := vcv1alpha1.TaskSpec{Name: tl.name}
+				for _, c := range tl.containers {
+					oldName := c.oldName
+					tpl := a.buildResourceClaimTemplate(oldName, "default", "j", cfg)
+					tpl.Spec.Spec.Devices.Requests[0].Exactly.Count = 1
+					objs = append(objs, tpl)
+					wantNames = append(wantNames, oldName)
+
+					storedTask.Template.Spec.ResourceClaims = append(storedTask.Template.Spec.ResourceClaims, corev1.PodResourceClaim{
+						Name:                      oldName,
+						ResourceClaimTemplateName: &oldName,
+					})
+					storedTask.Template.Spec.Containers = append(storedTask.Template.Spec.Containers, corev1.Container{
+						Name: c.name,
+						Resources: corev1.ResourceRequirements{
+							Claims: []corev1.ResourceClaim{{Name: oldName}},
+						},
+					})
+					reappliedTask.Template.Spec.Containers = append(reappliedTask.Template.Spec.Containers, corev1.Container{
+						Name: c.name,
+						Resources: corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+						},
+					})
+				}
+				stored.Spec.Tasks = append(stored.Spec.Tasks, storedTask)
+				reapplied.Spec.Tasks = append(reapplied.Spec.Tasks, reappliedTask)
+			}
+
+			fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(objs...).Build()
+			a.Client = fakeClient
+
+			storedRaw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			reappliedRaw, err := json.Marshal(reapplied)
+			require.NoError(t, err)
+
+			resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Namespace: "default",
+				Operation: admissionv1.Update,
+				Object:    runtime.RawExtension{Raw: reappliedRaw},
+				OldObject: runtime.RawExtension{Raw: storedRaw},
+			}})
+			require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
+
+			want := admission.PatchResponseFromRaw(reappliedRaw, storedRaw)
+			assert.ElementsMatch(t, want.Patches, resp.Patches, "re-applied pre-upgrade job must keep the exact stored spec")
+
+			templates := &resourceapi.ResourceClaimTemplateList{}
+			require.NoError(t, fakeClient.List(context.Background(), templates))
+			var gotNames []string
+			for _, item := range templates.Items {
+				gotNames = append(gotNames, item.Name)
+			}
+			assert.ElementsMatch(t, wantNames, gotNames, "must keep only the stored templates without creating duplicates")
+		})
+	}
+
+	// New jobs created after the upgrade must still get the new hashed name.
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
 	a := &MutatingAdmission{
 		Decoder:      admission.NewDecoder(sch),
+		Client:       fakeClient,
 		DeviceConfig: cfg,
 	}
-	existing := a.buildResourceClaimTemplate(oldName, "default", "j", cfg)
-	existing.Spec.Spec.Devices.Requests[0].Exactly.Count = 1
-
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(existing).Build()
-	a.Client = fakeClient
-
-	stored := &vcv1alpha1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "j",
-			Namespace: "default",
-			Labels:    map[string]string{constants.DraLabel: "true"},
-		},
-		Spec: vcv1alpha1.JobSpec{Tasks: []vcv1alpha1.TaskSpec{{
-			Name: "t",
-			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				ResourceClaims: []corev1.PodResourceClaim{{
-					Name:                      oldName,
-					ResourceClaimTemplateName: &oldName,
-				}},
-				Containers: []corev1.Container{{
-					Name: "c",
-					Resources: corev1.ResourceRequirements{
-						Claims: []corev1.ResourceClaim{{Name: oldName}},
-					},
-				}},
-			}},
-		}}},
-	}
-	reapplied := &vcv1alpha1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "j",
-			Namespace: "default",
-			Labels:    map[string]string{constants.DraLabel: "true"},
-		},
+	fresh := &vcv1alpha1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-job", Namespace: "default"},
 		Spec: vcv1alpha1.JobSpec{Tasks: []vcv1alpha1.TaskSpec{{
 			Name: "t",
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
@@ -846,32 +944,6 @@ func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
 			}},
 		}}},
 	}
-
-	storedRaw, err := json.Marshal(stored)
-	require.NoError(t, err)
-	reappliedRaw, err := json.Marshal(reapplied)
-	require.NoError(t, err)
-
-	resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-		Namespace: "default",
-		Operation: admissionv1.Update,
-		Object:    runtime.RawExtension{Raw: reappliedRaw},
-		OldObject: runtime.RawExtension{Raw: storedRaw},
-	}})
-	require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
-
-	want := admission.PatchResponseFromRaw(reappliedRaw, storedRaw)
-	assert.ElementsMatch(t, want.Patches, resp.Patches, "re-applied pre-upgrade job must keep the exact stored spec")
-
-	templates := &resourceapi.ResourceClaimTemplateList{}
-	require.NoError(t, fakeClient.List(context.Background(), templates))
-	require.Len(t, templates.Items, 1, "must not create a second template")
-	assert.Equal(t, oldName, templates.Items[0].Name)
-
-	// New jobs created after the upgrade must still get the new hashed name.
-	fresh := reapplied.DeepCopy()
-	fresh.Name = "new-job"
-	fresh.Labels = nil
 	freshRaw, err := json.Marshal(fresh)
 	require.NoError(t, err)
 	createResp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
