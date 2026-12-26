@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
 	draCEL "k8s.io/dynamic-resource-allocation/cel"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -382,18 +383,85 @@ func TestResourceClaimNameDNS1123Label(t *testing.T) {
 	cfg := &config.DRADeviceConfig{CommonWord: "Ascend910B4-1"}
 	name := resourceClaimName(pod, "very-long-container-name", cfg)
 	assert.LessOrEqual(t, len(name), dns1123LabelMaxLength)
+	assert.Empty(t, validation.IsDNS1123Label(name))
 	assert.NotContains(t, name, "--")
-	short := resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}}, "ctr", nil)
-	assert.Equal(t, "ns-pod-ctr", short)
+	assert.True(t, strings.HasSuffix(name, "-ascend910b4-1"))
+
+	shortPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}}
+	short := resourceClaimName(shortPod, "ctr", nil)
+	assert.Equal(t, ClaimName("", "ns", "pod", "ctr"), short)
+	assert.Empty(t, validation.IsDNS1123Label(short))
 
 	nvidia := defaultNvidiaDeviceConfig()
 	hygonConfigs, err := (&config.Config{}).DRADevices([]string{config.VendorHygon})
 	require.NoError(t, err)
 	enflameConfigs, err := (&config.Config{}).DRADevices([]string{config.VendorEnflame})
 	require.NoError(t, err)
-	assert.Equal(t, "ns-pod-ctr-nvidia", resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}}, "ctr", nvidia))
-	assert.Equal(t, "ns-pod-ctr-hygon", resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}}, "ctr", hygonConfigs[0]))
-	assert.Equal(t, "ns-pod-ctr-enflame", resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod"}}, "ctr", enflameConfigs[0]))
+	assert.Equal(t, ClaimName("nvidia", "ns", "pod", "ctr"), resourceClaimName(shortPod, "ctr", nvidia))
+	assert.Equal(t, ClaimName("hygon", "ns", "pod", "ctr"), resourceClaimName(shortPod, "ctr", hygonConfigs[0]))
+	assert.Equal(t, ClaimName("enflame", "ns", "pod", "ctr"), resourceClaimName(shortPod, "ctr", enflameConfigs[0]))
+}
+
+func TestResourceClaimNameDotsAndCollisions(t *testing.T) {
+	nvidia := defaultNvidiaDeviceConfig()
+
+	dotted := resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "train.v1"}}, "worker", nvidia)
+	dashed := resourceClaimName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "train-v1"}}, "worker", nvidia)
+	assert.Empty(t, validation.IsDNS1123Label(dotted), "dotted pod name must produce a valid DNS-1123 label: %s", dotted)
+	assert.NotContains(t, dotted, ".")
+	assert.True(t, strings.HasSuffix(dotted, "-nvidia"))
+	assert.NotEqual(t, dotted, dashed, "dotted and dashed pod names must not collide")
+
+	podA := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "x-y"}}
+	podB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "x"}}
+	nameA := resourceClaimName(podA, "z", nil)
+	nameB := resourceClaimName(podB, "y-z", nil)
+	assert.Empty(t, validation.IsDNS1123Label(nameA))
+	assert.Empty(t, validation.IsDNS1123Label(nameB))
+	assert.NotEqual(t, nameA, nameB, "different pod/container splits must not collide")
+
+	// End-to-end admission check: both colliding pods and a dotted pod get distinct, valid claims.
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{
+		Decoder:      admission.NewDecoder(sch),
+		Client:       fakeClient,
+		DeviceConfig: nvidia,
+	}
+	admit := func(podName, containerName string) string {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: "default"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name: containerName,
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+					corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
+				}},
+			}}},
+		}
+		raw, err := json.Marshal(pod)
+		require.NoError(t, err)
+		resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: "default",
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+		require.True(t, resp.Allowed, "pod %s rejected: %v", podName, resp.Result)
+		podClaims := patchedPodResourceClaims(t, resp)
+		require.Len(t, podClaims, 1)
+		assert.Empty(t, validation.IsDNS1123Label(podClaims[0].Name))
+		return podClaims[0].Name
+	}
+
+	claimA := admit("x-y", "z")
+	claimB := admit("x", "y-z")
+	claimDot := admit("train.v1", "worker")
+	assert.NotEqual(t, claimA, claimB)
+	assert.NotContains(t, claimDot, ".")
+
+	claims := &resourceapi.ResourceClaimList{}
+	require.NoError(t, fakeClient.List(context.Background(), claims))
+	assert.Len(t, claims.Items, 3)
 }
 
 func TestHandleContainerMultipleVendors(t *testing.T) {
@@ -427,10 +495,10 @@ func TestHandleContainerMultipleVendors(t *testing.T) {
 	names, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{
-		"default-mixed-workload-nvidia",
-		"default-mixed-workload-hygon",
-		"default-mixed-workload-enflame",
-		"default-mixed-workload-ascend310p",
+		ClaimName("nvidia", "default", "mixed", "workload"),
+		ClaimName("hygon", "default", "mixed", "workload"),
+		ClaimName("enflame", "default", "mixed", "workload"),
+		ClaimName("ascend310p", "default", "mixed", "workload"),
 	}, names)
 	assert.Empty(t, container.Resources.Limits)
 
@@ -512,7 +580,7 @@ func TestHandleResourceClaimTemplate(t *testing.T) {
 			resp := a.Handle(context.Background(), newGPUPodCreateRequest(t, nil))
 			require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
 
-			const name = "default-trainer-worker-nvidia"
+			name := ClaimName("nvidia", "default", "trainer", "worker")
 			podClaims := patchedPodResourceClaims(t, resp)
 			require.Len(t, podClaims, 1)
 			assert.Equal(t, name, podClaims[0].Name)
@@ -630,7 +698,7 @@ func TestHandleDryRunSkipsPersistentWrites(t *testing.T) {
 			require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
 			assert.NotEmpty(t, resp.Patches, "dry run should still show the mutated pod")
 
-			const name = "default-trainer-worker-nvidia"
+			name := ClaimName("nvidia", "default", "trainer", "worker")
 			podClaims := patchedPodResourceClaims(t, resp)
 			require.Len(t, podClaims, 1)
 			assert.Equal(t, name, podClaims[0].Name)
@@ -655,7 +723,7 @@ func TestHandleDryRunDoesNotDeleteExistingClaims(t *testing.T) {
 
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
-	const nvidiaName = "default-trainer-worker-nvidia"
+	nvidiaName := ClaimName("nvidia", "default", "trainer", "worker")
 	existing := &resourceapi.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: nvidiaName, Namespace: "default", Labels: map[string]string{constants.DraLabel: "true"}},
 	}
@@ -700,8 +768,10 @@ func TestHandleResourceClaimTemplateRollsBackOnFailure(t *testing.T) {
 
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
+	hygonName := ClaimName("hygon", "default", "trainer", "worker")
+	nvidiaName := ClaimName("nvidia", "default", "trainer", "worker")
 	conflicting := &resourceapi.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "default-trainer-worker-hygon", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: hygonName, Namespace: "default"},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).WithObjects(conflicting).Build()
 	a := &MutatingAdmission{
@@ -735,10 +805,10 @@ func TestHandleResourceClaimTemplateRollsBackOnFailure(t *testing.T) {
 	assert.False(t, resp.Allowed)
 
 	err = fakeClient.Get(context.Background(),
-		client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}, &resourceapi.ResourceClaimTemplate{})
+		client.ObjectKey{Namespace: "default", Name: nvidiaName}, &resourceapi.ResourceClaimTemplate{})
 	assert.True(t, apierrors.IsNotFound(err), "template created before the failure should be rolled back, got: %v", err)
 	require.NoError(t, fakeClient.Get(context.Background(),
-		client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-hygon"}, &resourceapi.ResourceClaimTemplate{}),
+		client.ObjectKey{Namespace: "default", Name: hygonName}, &resourceapi.ResourceClaimTemplate{}),
 		"pre-existing template must not be deleted by the rollback")
 }
 
@@ -769,7 +839,7 @@ func TestHandleContainerAMD(t *testing.T) {
 
 	names, err := admission.handleContainer(context.Background(), container, pod, new([]string), false)
 	require.NoError(t, err)
-	require.Equal(t, []string{"default-amd-rocm-amd"}, names)
+	require.Equal(t, []string{ClaimName("amd", "default", "amd", "rocm")}, names)
 	assert.Empty(t, container.Resources.Limits)
 
 	claim := &resourceapi.ResourceClaim{}
@@ -1276,7 +1346,7 @@ func TestHandleReusesUnlabelledLeftoverClaim(t *testing.T) {
 	require.True(t, a.Handle(context.Background(), req).Allowed)
 
 	existing := &resourceapi.ResourceClaim{}
-	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	key := client.ObjectKey{Namespace: "default", Name: ClaimName("nvidia", "default", "trainer", "worker")}
 	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
 	existing.Labels = nil
 	require.NoError(t, fakeClient.Update(context.Background(), existing))
@@ -1286,7 +1356,7 @@ func TestHandleReusesUnlabelledLeftoverClaim(t *testing.T) {
 }
 
 func TestHandleDoesNotReuseClaimInUseOrDifferent(t *testing.T) {
-	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	key := client.ObjectKey{Namespace: "default", Name: ClaimName("nvidia", "default", "trainer", "worker")}
 	for _, tc := range []struct {
 		name   string
 		change func(*resourceapi.ResourceClaim)
@@ -1334,7 +1404,7 @@ func TestHandleDoesNotReuseTemplateWithFalseDraLabel(t *testing.T) {
 	req := newGPUPodCreateRequest(t, nil)
 	require.True(t, a.Handle(context.Background(), req).Allowed)
 
-	key := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	key := client.ObjectKey{Namespace: "default", Name: ClaimName("nvidia", "default", "trainer", "worker")}
 	existing := &resourceapi.ResourceClaimTemplate{}
 	require.NoError(t, fakeClient.Get(context.Background(), key, existing))
 	existing.Labels[constants.DraLabel] = "false"
@@ -1364,13 +1434,14 @@ func TestHandleRollbackSkipsReusedTemplates(t *testing.T) {
 	reqOne := newGPUPodCreateRequest(t, nil)
 	require.True(t, a.Handle(context.Background(), reqOne).Allowed)
 
-	reusedKey := client.ObjectKey{Namespace: "default", Name: "default-trainer-worker-nvidia"}
+	reusedKey := client.ObjectKey{Namespace: "default", Name: ClaimName("nvidia", "default", "trainer", "worker")}
 	reused := &resourceapi.ResourceClaimTemplate{}
 	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, reused))
 
+	sidecarName := ClaimName("nvidia", "default", "trainer", "sidecar")
 	blocked := reused.DeepCopy()
 	blocked.ObjectMeta = metav1.ObjectMeta{
-		Name:      "default-trainer-sidecar-nvidia",
+		Name:      sidecarName,
 		Namespace: "default",
 		Labels:    map[string]string{constants.DraLabel: "false"},
 	}
@@ -1413,7 +1484,7 @@ func TestHandleRollbackSkipsReusedTemplates(t *testing.T) {
 		},
 	})
 	require.False(t, resp.Allowed)
-	assert.Contains(t, resp.Result.Message, "default-trainer-sidecar-nvidia")
+	assert.Contains(t, resp.Result.Message, sidecarName)
 
 	require.NoError(t, fakeClient.Get(context.Background(), reusedKey, &resourceapi.ResourceClaimTemplate{}),
 		"rollback must not delete a reused template it did not create")

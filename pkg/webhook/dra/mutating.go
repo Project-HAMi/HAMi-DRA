@@ -387,15 +387,62 @@ func ApplyTaskPriority(container *corev1.Container, cfg *config.DRADeviceConfig)
 // to PodResourceClaim.Name (and remains valid for ResourceClaim object names).
 const dns1123LabelMaxLength = 63
 
+// ClaimName builds a DNS-1123 label from parts (such as namespace, pod, and
+// container) plus an optional vendor suffix. It appends an 8-hex-character
+// hash of the parts joined by "/" so different splits like ("x-y", "z") and
+// ("x", "y-z") do not collide, and replaces dots with dashes so dotted
+// DNS-1123 subdomain names like "train.v1" stay valid labels.
+func ClaimName(suffix string, parts ...string) string {
+	h := sha256.Sum256([]byte(strings.Join(parts, "/")))
+	tail := fmt.Sprintf("-%x", h[:4])
+	if suffix != "" {
+		tail = fmt.Sprintf("%s-%s", tail, strings.ReplaceAll(suffix, ".", "-"))
+	}
+	base := strings.ReplaceAll(strings.Join(parts, "-"), ".", "-")
+	if len(base)+len(tail) <= dns1123LabelMaxLength {
+		return base + tail
+	}
+	maxBase := dns1123LabelMaxLength - len(tail)
+	if maxBase <= 0 {
+		return truncateDNS1123Label(base + tail)
+	}
+	prefix := strings.TrimRight(base[:maxBase], "-")
+	if prefix == "" {
+		return strings.TrimLeft(tail, "-")
+	}
+	return prefix + tail
+}
+
+// LegacyClaimName matches the pre-hash name format used before ClaimName was
+// introduced so pre-upgrade Pods and Volcano Jobs keep working on upgrade.
+func LegacyClaimName(suffix string, parts ...string) string {
+	name := strings.Join(parts, "-")
+	if suffix != "" {
+		name = fmt.Sprintf("%s-%s", name, suffix)
+	}
+	return truncateDNS1123Label(name)
+}
+
 func resourceClaimName(pod *corev1.Pod, containerName string, cfg *config.DRADeviceConfig) string {
-	rcName := fmt.Sprintf("%s-%s-%s", pod.Namespace, pod.Name, containerName)
-	if pod.Name == "" {
-		rcName = fmt.Sprintf("%s-%s-%s", pod.Namespace, rand.String(5), containerName)
+	owner := pod.Name
+	if owner == "" {
+		owner = rand.String(5)
 	}
-	if cfg != nil && cfg.ClaimNameSuffix() != "" {
-		rcName = fmt.Sprintf("%s-%s", rcName, cfg.ClaimNameSuffix())
+	suffix := ""
+	if cfg != nil {
+		suffix = cfg.ClaimNameSuffix()
 	}
-	return truncateDNS1123Label(rcName)
+	return ClaimName(suffix, pod.Namespace, owner, containerName)
+}
+
+// legacyResourceClaimName matches the pre-hash name format used before this
+// change so ValidatingAdmission still cleans up unlabelled pre-upgrade claims.
+func legacyResourceClaimName(pod *corev1.Pod, containerName string, cfg *config.DRADeviceConfig) string {
+	suffix := ""
+	if cfg != nil {
+		suffix = cfg.ClaimNameSuffix()
+	}
+	return LegacyClaimName(suffix, pod.Namespace, pod.Name, containerName)
 }
 
 func truncateDNS1123Label(name string) string {

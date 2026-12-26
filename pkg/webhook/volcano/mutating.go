@@ -18,12 +18,10 @@ package volcano
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -83,8 +81,9 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	// A re-applied job gets its device resources back, and since jobs are
 	// patched as JSON merge patches it loses the claims added at creation.
 	// Converting it again reuses the job's templates and restores the claims.
+	var stored *vcv1alpha1.Job
 	if req.Operation == admissionv1.Update {
-		stored := &vcv1alpha1.Job{}
+		stored = &vcv1alpha1.Job{}
 		if err := json.Unmarshal(req.OldObject.Raw, stored); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
@@ -94,7 +93,7 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 			a = &kept
 		}
 	}
-	rctNameList, created, err := a.convertJob(ctx, job)
+	rctNameList, created, err := a.convertJobWithStored(ctx, job, stored)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
@@ -139,9 +138,13 @@ func keepStoredPriority(stored *vcv1alpha1.Job, cfgs []*config.DRADeviceConfig) 
 // returns their names and those it created. A failure removes only the
 // templates this request created; reused ones may belong to a running job.
 func (a *MutatingAdmission) convertJob(ctx context.Context, job *vcv1alpha1.Job) (rctNameList, createdList []string, err error) {
+	return a.convertJobWithStored(ctx, job, nil)
+}
+
+func (a *MutatingAdmission) convertJobWithStored(ctx context.Context, job, stored *vcv1alpha1.Job) (rctNameList, createdList []string, err error) {
 	for i := range job.Spec.Tasks {
 		task := &job.Spec.Tasks[i]
-		rctNames, created, err := a.handleTask(ctx, task, job)
+		rctNames, created, err := a.handleTaskWithStored(ctx, task, job, findStoredTask(stored, task.Name))
 		createdList = append(createdList, created...)
 		if err != nil {
 			a.deleteResourceClaimTemplates(ctx, job.Namespace, createdList)
@@ -164,6 +167,41 @@ func (a *MutatingAdmission) convertJob(ctx context.Context, job *vcv1alpha1.Job)
 		job.Labels[constants.DraLabel] = "true"
 	}
 	return rctNameList, createdList, nil
+}
+
+func findStoredTask(stored *vcv1alpha1.Job, taskName string) *vcv1alpha1.TaskSpec {
+	if stored == nil {
+		return nil
+	}
+	for i := range stored.Spec.Tasks {
+		if stored.Spec.Tasks[i].Name == taskName {
+			return &stored.Spec.Tasks[i]
+		}
+	}
+	return nil
+}
+
+// storedTaskUsesClaim reports whether storedTask already binds containerName to
+// claimName as a ResourceClaimTemplate.
+func storedTaskUsesClaim(storedTask *vcv1alpha1.TaskSpec, containerName, claimName string) bool {
+	if storedTask == nil {
+		return false
+	}
+	if !slices.ContainsFunc(storedTask.Template.Spec.ResourceClaims, func(c corev1.PodResourceClaim) bool {
+		return c.Name == claimName && c.ResourceClaimTemplateName != nil && *c.ResourceClaimTemplateName == claimName
+	}) {
+		return false
+	}
+	for i := range storedTask.Template.Spec.Containers {
+		ctr := &storedTask.Template.Spec.Containers[i]
+		if ctr.Name != containerName {
+			continue
+		}
+		return slices.ContainsFunc(ctr.Resources.Claims, func(c corev1.ResourceClaim) bool {
+			return c.Name == claimName
+		})
+	}
+	return false
 }
 
 // deleteResourceClaimTemplates removes templates created earlier in the same
@@ -194,6 +232,10 @@ func (a *MutatingAdmission) configs() []*config.DRADeviceConfig {
 // handleTask processes every container in the task and returns the names of
 // the ResourceClaimTemplates they use and of those it created.
 func (a *MutatingAdmission) handleTask(ctx context.Context, task *vcv1alpha1.TaskSpec, job *vcv1alpha1.Job) (rctNames, created []string, err error) {
+	return a.handleTaskWithStored(ctx, task, job, nil)
+}
+
+func (a *MutatingAdmission) handleTaskWithStored(ctx context.Context, task *vcv1alpha1.TaskSpec, job *vcv1alpha1.Job, storedTask *vcv1alpha1.TaskSpec) (rctNames, created []string, err error) {
 	// Task names repeat across jobs, so the template name must include the job.
 	jobName := job.Name
 	if jobName == "" {
@@ -201,7 +243,7 @@ func (a *MutatingAdmission) handleTask(ctx context.Context, task *vcv1alpha1.Tas
 	}
 	for i := range task.Template.Spec.Containers {
 		container := &task.Template.Spec.Containers[i]
-		names, newNames, err := a.handleContainerTemplate(ctx, container, job.Namespace, jobName+"-"+task.Name, jobOwner(job), task.Template.Annotations)
+		names, newNames, err := a.handleContainerTemplate(ctx, container, job.Namespace, jobName, task.Name, jobOwner(job), task.Template.Annotations, storedTask)
 		rctNames = append(rctNames, names...)
 		created = append(created, newNames...)
 		if err != nil {
@@ -248,7 +290,7 @@ func jobOwner(job *vcv1alpha1.Job) string {
 	return job.GenerateName
 }
 
-func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, container *corev1.Container, namespace, name, owner string, annotations map[string]string) (rctNames, created []string, err error) {
+func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, container *corev1.Container, namespace, jobName, taskName, owner string, annotations map[string]string, storedTask *vcv1alpha1.TaskSpec) (rctNames, created []string, err error) {
 	for _, cfg := range a.configs() {
 		countResourceName := corev1.ResourceName(cfg.ResourceCountName)
 		countQty, ok := container.Resources.Limits[countResourceName]
@@ -263,11 +305,14 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 			return rctNames, created, fmt.Errorf("%s must be a whole number, got %s", countResourceName, countQty.String())
 		}
 
-		raw := fmt.Sprintf("%s-%s-%s", namespace, name, container.Name)
-		if cfg.ClaimNameSuffix() != "" {
-			raw = fmt.Sprintf("%s-%s", raw, cfg.ClaimNameSuffix())
+		rctName := dra.ClaimName(cfg.ClaimNameSuffix(), namespace, jobName, taskName, container.Name)
+		if oldName := dra.LegacyClaimName(cfg.ClaimNameSuffix(), namespace, jobName, taskName, container.Name); storedTaskUsesClaim(storedTask, container.Name, oldName) {
+			rctName = oldName
+		} else if cfg.ClaimNameSuffix() != "" {
+			if oldUnsuffixed := dra.LegacyClaimName("", namespace, jobName, taskName, container.Name); !slices.Contains(rctNames, oldUnsuffixed) && storedTaskUsesClaim(storedTask, container.Name, oldUnsuffixed) {
+				rctName = oldUnsuffixed
+			}
 		}
-		rctName := truncateDNS1123Label(raw)
 		resourceclaimtemplate := a.buildResourceClaimTemplate(rctName, namespace, owner, cfg)
 
 		resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Count = countQty.Value()
@@ -324,22 +369,6 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 		rctNames = append(rctNames, rctName)
 	}
 	return rctNames, created, nil
-}
-
-const dns1123LabelMaxLength = 63
-
-func truncateDNS1123Label(name string) string {
-	if len(name) <= dns1123LabelMaxLength {
-		return name
-	}
-	h := sha256.Sum256([]byte(name))
-	suffix := fmt.Sprintf("-%x", h[:4])
-	prefixLen := dns1123LabelMaxLength - len(suffix)
-	prefix := strings.TrimRight(name[:prefixLen], "-")
-	if prefix == "" {
-		return strings.TrimLeft(suffix, "-")
-	}
-	return prefix + suffix
 }
 
 func (a *MutatingAdmission) buildResourceClaimTemplate(name, namespace, owner string, cfg *config.DRADeviceConfig) *resourceapi.ResourceClaimTemplate {
