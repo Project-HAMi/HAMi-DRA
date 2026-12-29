@@ -70,6 +70,7 @@ type ClaimsCache struct {
 type NodeDevice struct {
 	Name         string
 	Driver       string
+	Pool         string
 	UUID         string
 	Minor        *int64
 	Architecture string
@@ -94,6 +95,7 @@ type DeviceAllocation struct {
 type AllocationResult struct {
 	Namespace  string
 	Driver     string
+	Pool       string
 	DeviceName string
 	Cores      int64
 	Memory     int64
@@ -154,6 +156,7 @@ func (n *NodeDevices) ParseNodeDevice(slice *resourceapi.ResourceSlice) []*NodeD
 		nodeDevices = append(nodeDevices, &NodeDevice{
 			Name:         device.Name,
 			Driver:       slice.Spec.Driver,
+			Pool:         slice.Spec.Pool.Name,
 			UUID:         uuid,
 			Minor:        minor,
 			Architecture: architecture,
@@ -341,6 +344,7 @@ func (n *NodeDevices) addClaim(claim *resourceapi.ResourceClaim) {
 				allocationResult := &AllocationResult{
 					Namespace:  claim.Namespace,
 					Driver:     result.Driver,
+					Pool:       result.Pool,
 					DeviceName: result.Device,
 					Cores:      coresPerDevice.Value(),
 					Memory:     memoryPerDevice.Value(),
@@ -392,7 +396,8 @@ func (n *NodeDevices) deleteClaim(claim *resourceapi.ResourceClaim) {
 					klog.V(5).Infof("Decreasing node usage for device %s on node %s: CoresUsed=%d, MemoryUsed=%d",
 						result.Device, nodeName, coresPerDevice.Value(), memoryPerDevice.Value())
 					n.decreaseNodeUsage(nodeName, &AllocationResult{
-						Driver: result.Driver, DeviceName: result.Device, Cores: coresPerDevice.Value(), Memory: memoryPerDevice.Value(),
+						Driver: result.Driver, Pool: result.Pool, DeviceName: result.Device,
+						Cores: coresPerDevice.Value(), Memory: memoryPerDevice.Value(),
 					})
 				}
 			}
@@ -499,10 +504,10 @@ func consumedCores(consumed map[resourceapi.QualifiedName]resource.Quantity) res
 	return consumed[constants.DeviceCapacityComputeUnits]
 }
 
-// Allocated reports whether result was allocated from this device. Device
-// names are only unique per driver, and a node can run several drivers.
+// Allocated reports whether result was allocated from this device.
+// Device names are unique only within a driver's pool.
 func (d *NodeDevice) Allocated(result *AllocationResult) bool {
-	return d.Name == result.DeviceName && (result.Driver == "" || d.Driver == result.Driver)
+	return d.Name == result.DeviceName && d.Pool == result.Pool && (result.Driver == "" || d.Driver == result.Driver)
 }
 
 // CoreRatio returns cores as a fraction of the whole device.

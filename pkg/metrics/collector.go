@@ -168,7 +168,7 @@ type podDevice struct {
 }
 
 type podDeviceKey struct {
-	node, driver, deviceName, namespace, pod string
+	node, driver, pool, deviceName, namespace, pod string
 }
 
 func (c *Collector) collectPodMetrics(ch chan<- prometheus.Metric) {
@@ -251,7 +251,10 @@ func (c *Collector) podDevices() map[podDeviceKey]*podDevice {
 			}
 
 			for _, podName := range claim.UsedBy {
-				key := podDeviceKey{claim.NodeName, device.Driver, device.Name, result.Namespace, podName}
+				key := podDeviceKey{
+					node: claim.NodeName, driver: device.Driver, pool: device.Pool,
+					deviceName: device.Name, namespace: result.Namespace, pod: podName,
+				}
 				pd, ok := sums[key]
 				if !ok {
 					pd = &podDevice{
