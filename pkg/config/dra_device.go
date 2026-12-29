@@ -63,7 +63,7 @@ type DRADeviceConfig struct {
 	UseTypeAnnotation   string
 	NoUseTypeAnnotation string
 	// TypeSubstringMatch matches the type annotations as case-insensitive
-	// parts of productName, the way HAMi matches AMD GPU types.
+	// parts of productName, the way HAMi matches NVIDIA, Hygon and AMD types.
 	TypeSubstringMatch bool
 
 	// ReferenceComputeUnits converts a core percentage (hygon.com/hcucores, amd.com/gpucores) to absolute cores when > 0.
@@ -199,6 +199,7 @@ func draDeviceFromNvidia(c *NvidiaConfig) *DRADeviceConfig {
 		NoUseUUIDAnnotation:          constants.NoUseUUIDAnnotation,
 		UseTypeAnnotation:            constants.UseTypeAnnotation,
 		NoUseTypeAnnotation:          constants.NoUseTypeAnnotation,
+		TypeSubstringMatch:           true,
 		ReferenceComputeUnits:        0,
 	}
 }
@@ -220,6 +221,7 @@ func draDeviceFromHygon(c *HygonConfig) *DRADeviceConfig {
 		NoUseUUIDAnnotation:   firstNonEmpty(c.NoUseUUIDAnnotation, constants.HygonNoUseUUIDAnnotation),
 		UseTypeAnnotation:     firstNonEmpty(c.UseTypeAnnotation, constants.HygonUseTypeAnnotation),
 		NoUseTypeAnnotation:   firstNonEmpty(c.NoUseTypeAnnotation, constants.HygonNoUseTypeAnnotation),
+		TypeSubstringMatch:    true,
 		ReferenceComputeUnits: c.ReferenceComputeUnits,
 	}
 	return cfg
