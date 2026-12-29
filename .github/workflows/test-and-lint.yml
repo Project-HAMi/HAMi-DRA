@@ -121,6 +121,27 @@ jobs:
           print("NVIDIA-enabled render: pods get/list/watch/patch present in driver ClusterRole")
           '
 
+      - name: Check webhook HA defaults and excluded namespaces
+        run: |
+          helm template hami-dra ./charts/hami-dra --namespace hami-dra-system \
+            | python3 -c '
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+          deploy = next(d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "hami-dra-webhook")
+          assert deploy["spec"]["replicas"] == 2, deploy["spec"]["replicas"]
+          anti = deploy["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"]
+          assert anti and anti[0]["podAffinityTerm"]["topologyKey"] == "kubernetes.io/hostname", anti
+          pdb = next(d for d in docs if d.get("kind") == "PodDisruptionBudget" and d["metadata"]["name"] == "hami-dra-webhook")
+          assert pdb["spec"]["maxUnavailable"] == 1, pdb["spec"]
+          expected = {"kube-system", "kube-public", "kube-node-lease", "cert-manager", "hami-dra-system"}
+          for kind in ("MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"):
+              cfg = next(d for d in docs if d.get("kind") == kind)
+              for wh in cfg["webhooks"]:
+                  vals = wh["namespaceSelector"]["matchExpressions"][0]["values"]
+                  assert set(vals) == expected and len(vals) == len(expected), (kind, wh["name"], vals)
+          print("Webhook HA and excluded namespaces verified")
+          '
+
   helm-chart-test:
     name: Helm Chart Lint and Test
     runs-on: ubuntu-latest
