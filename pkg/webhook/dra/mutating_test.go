@@ -91,7 +91,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: "A100",
 			},
 			wantSelectors: []string{
-				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t))`,
 			},
 		},
 
@@ -101,7 +101,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: "A100,H100",
 			},
 			wantSelectors: []string{
-				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100","h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100","h100"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t))`,
 			},
 		},
 
@@ -111,7 +111,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.NoUseTypeAnnotation: "A100,H100",
 			},
 			wantSelectors: []string{
-				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["a100","h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t)))`,
+				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["a100","h100"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t)))`,
 			},
 		},
 
@@ -126,8 +126,8 @@ func TestAddAnnotationSelectors(t *testing.T) {
 			wantSelectors: []string{
 				`device.attributes["hami-core-gpu.project-hami.io"].uuid in ["gpu-123","gpu-456"]`,
 				`!has(device.attributes["hami-core-gpu.project-hami.io"].uuid) || !(device.attributes["hami-core-gpu.project-hami.io"].uuid in ["gpu-999"])`,
-				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
-				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t)))`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t))`,
+				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["h100"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t)))`,
 			},
 		},
 		{
@@ -150,7 +150,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: `A100"x,B\C`,
 			},
 			wantSelectors: []string{
-				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100\"x","b\\c"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100\"x","b\\c"].exists(t, ("nvidia-" + device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii()).contains(t))`,
 			},
 		},
 		{
@@ -1030,6 +1030,9 @@ func TestTypeAnnotationsMatchPartsOfTheName(t *testing.T) {
 			assert.True(t, matches(use("a100"), "NVIDIA A100-SXM4-40GB"))
 			assert.True(t, matches(use("V100, A100"), "NVIDIA A100-SXM4-40GB"))
 			assert.True(t, matches(use("Tesla V100"), "Tesla V100-PCIE-32GB"))
+			assert.True(t, matches(use("NVIDIA-Tesla V100-PCIE-32GB"), "Tesla V100-PCIE-32GB"))
+			assert.True(t, matches(use("NVIDIA"), "Tesla V100-PCIE-32GB"))
+			assert.False(t, matches(nouse("NVIDIA-Tesla V100"), "Tesla V100-PCIE-32GB"))
 			assert.False(t, matches(use("A100"), "Tesla V100-PCIE-32GB"))
 			assert.False(t, matches(use("A100"), ""), "a device without a name is not chosen")
 			assert.False(t, matches(nouse("A100"), "NVIDIA A100-SXM4-40GB"))

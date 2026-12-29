@@ -544,7 +544,12 @@ func (a *MutatingAdmission) addAnnotationSelectors(resourceclaim *resourceapi.Re
 					parts = append(parts, strconv.Quote(typeNamePart(cfg, v)))
 				}
 			}
-			match = fmt.Sprintf(`[%s].exists(t, %s.lowerAscii().contains(t))`, strings.Join(parts, ","), attr)
+			name := attr + ".lowerAscii()"
+			if cfg.Vendor == config.VendorNvidia {
+				// HAMi and the monitor show "Tesla V100" as "NVIDIA-Tesla V100".
+				name = `("nvidia-" + ` + name + `)`
+			}
+			match = fmt.Sprintf(`[%s].exists(t, %s.contains(t))`, strings.Join(parts, ","), name)
 		}
 		expr := match
 		switch {
