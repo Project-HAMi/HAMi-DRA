@@ -603,6 +603,7 @@ func createTestResourceSlice(name, nodeName, deviceName, uuid string) *resourcea
 		},
 		Spec: resourceapi.ResourceSliceSpec{
 			Driver:   "test-driver",
+			Pool:     resourceapi.ResourcePool{Name: nodeName},
 			NodeName: stringPtr(nodeName),
 			Devices: []resourceapi.Device{
 				{
@@ -706,6 +707,7 @@ func TestCache_ComputeUnitsCountAsCores(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "amd"},
 		Spec: resourceapi.ResourceSliceSpec{
 			Driver:   "gpu.amd.com",
+			Pool:     resourceapi.ResourcePool{Name: "gpu-node"},
 			NodeName: stringPtr("gpu-node"),
 			Devices: []resourceapi.Device{{
 				Name: "gpu-1-129",
@@ -745,6 +747,7 @@ func TestCache_AbsoluteCoresScaleByCapacity(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "hygon"},
 		Spec: resourceapi.ResourceSliceSpec{
 			Driver:   "dra.hygon.com",
+			Pool:     resourceapi.ResourcePool{Name: "hcu-node"},
 			NodeName: stringPtr("hcu-node"),
 			Devices: []resourceapi.Device{{
 				Name: "hcu-0",
@@ -837,6 +840,41 @@ func TestCache_SameDeviceNameOnTwoDrivers(t *testing.T) {
 			t.Errorf("%s/%s CoresUsed = %d after the claim is gone", d.Driver, d.Name, d.CoresUsed)
 		}
 	}
+}
+
+func TestCache_SameDeviceNameInTwoPools(t *testing.T) {
+	c := NewCacheWithClient(fake.NewSimpleClientset())
+	a := createTestResourceSlice("slice-a", "node-1", "gpu-0", "uuid-a")
+	b := createTestResourceSlice("slice-b", "node-1", "gpu-0", "uuid-b")
+	a.Spec.Pool.Name = "pool-a"
+	b.Spec.Pool.Name = "pool-b"
+	c.onAddSlice(a)
+	c.onAddSlice(b)
+
+	claim := createTestResourceClaim("claim-1", "default", "node-1", "gpu-0", 30, 1024)
+	claim.Status.Allocation.Devices.Results[0].Pool = "pool-b"
+	check := func(cores, memory int64) {
+		t.Helper()
+		devices := c.GetDevices("node-1")
+		if len(devices) != 2 {
+			t.Fatalf("got %d devices, want 2", len(devices))
+		}
+		for _, d := range devices {
+			var wantCores, wantMemory int64
+			if d.UUID == "uuid-b" {
+				wantCores, wantMemory = cores, memory
+			}
+			if d.CoresUsed != wantCores || d.MemoryUsed != wantMemory {
+				t.Errorf("%s got cores=%d memory=%d, want cores=%d memory=%d", d.UUID, d.CoresUsed, d.MemoryUsed, wantCores, wantMemory)
+			}
+		}
+	}
+	c.onAddClaim(claim)
+	check(30, 1024)
+	c.onUpdateSlice(a, a)
+	check(30, 1024)
+	c.onDeleteClaim(claim)
+	check(0, 0)
 }
 
 // Slice and claim events come from different informers; usage must come out

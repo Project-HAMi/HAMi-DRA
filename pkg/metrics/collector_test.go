@@ -181,6 +181,28 @@ hami_dra_vgpu_memory_allocated_bytes{device_uuid="uuid-b",namespace="default",no
 	}
 }
 
+func TestCollect_PodMetricsSeparatePools(t *testing.T) {
+	col := newPodTestCollector(
+		[]*cache.NodeDevice{
+			{Name: "gpu0", Driver: "gpu.example.com", Pool: "pool-a", UUID: "uuid-a"},
+			{Name: "gpu0", Driver: "gpu.example.com", Pool: "pool-b", UUID: "uuid-b"},
+		},
+		[]*cache.AllocationResult{
+			{Namespace: "default", Driver: "gpu.example.com", Pool: "pool-a", DeviceName: "gpu0", Memory: 1024},
+			{Namespace: "default", Driver: "gpu.example.com", Pool: "pool-b", DeviceName: "gpu0", Memory: 2048},
+		},
+	)
+	want := `
+# HELP hami_dra_vgpu_memory_allocated_bytes vGPU Device memory allocated for a container
+# TYPE hami_dra_vgpu_memory_allocated_bytes gauge
+hami_dra_vgpu_memory_allocated_bytes{device_uuid="uuid-a",namespace="default",node="node1",pod="pod1"} 1024
+hami_dra_vgpu_memory_allocated_bytes{device_uuid="uuid-b",namespace="default",node="node1",pod="pod1"} 2048
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(want), "hami_dra_vgpu_memory_allocated_bytes"); err != nil {
+		t.Errorf("pod metrics across pools: %v", err)
+	}
+}
+
 func TestCollect_DeviceIndexUsesMinor(t *testing.T) {
 	// The slice lists gpu1 before gpu0, so each position differs from the minor.
 	minor0, minor1 := int64(0), int64(1)
