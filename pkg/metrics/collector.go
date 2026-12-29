@@ -266,8 +266,13 @@ func (c *Collector) podDevices() map[podDeviceKey]*podDevice {
 					}
 					sums[key] = pd
 				}
-				pd.cores += result.Cores
-				pd.memory += result.Memory
+				if result.WholeDevice && result.Cores == 0 && result.Memory == 0 {
+					pd.cores += device.CoresTotal
+					pd.memory += device.MemoryTotal
+				} else {
+					pd.cores += result.Cores
+					pd.memory += result.Memory
+				}
 			}
 		}
 	}

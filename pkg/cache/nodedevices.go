@@ -93,12 +93,13 @@ type DeviceAllocation struct {
 }
 
 type AllocationResult struct {
-	Namespace  string
-	Driver     string
-	Pool       string
-	DeviceName string
-	Cores      int64
-	Memory     int64
+	Namespace   string
+	Driver      string
+	Pool        string
+	DeviceName  string
+	Cores       int64
+	Memory      int64
+	WholeDevice bool
 }
 
 func NewNodeDevices() *NodeDevices {
@@ -278,6 +279,10 @@ func (n *NodeDevices) setSliceDevices(nodeName string, slice *resourceapi.Resour
 		for _, result := range alloc.AllocationResults {
 			for _, device := range info.Devices {
 				if device.Allocated(result) {
+					if result.WholeDevice {
+						result.Cores = device.CoresTotal
+						result.Memory = device.MemoryTotal
+					}
 					device.CoresUsed += result.Cores
 					device.MemoryUsed += result.Memory
 					break
@@ -337,26 +342,27 @@ func (n *NodeDevices) addClaim(claim *resourceapi.ResourceClaim) {
 		allocation.NodeName = nodeName
 
 		for _, result := range claim.Status.Allocation.Devices.Results {
-			if result.ConsumedCapacity != nil && result.Device != "" {
-
-				coresPerDevice := consumedCores(result.ConsumedCapacity)
-				memoryPerDevice := result.ConsumedCapacity[constants.DeviceCapacityMemory]
-				allocationResult := &AllocationResult{
-					Namespace:  claim.Namespace,
-					Driver:     result.Driver,
-					Pool:       result.Pool,
-					DeviceName: result.Device,
-					Cores:      coresPerDevice.Value(),
-					Memory:     memoryPerDevice.Value(),
-				}
-				klog.V(5).Infof("Increasing node usage for device %s on node %s: CoresUsed=%d, MemoryUsed=%d",
-					result.Device, nodeName, coresPerDevice.Value(), memoryPerDevice.Value())
-				n.increaseNodeUsage(nodeName, allocationResult)
-				allocation.AllocationResults = append(allocation.AllocationResults, allocationResult)
-			} else {
-				klog.Warningf("ResourceClaim %s/%s has no consumed capacity or pool or device", claim.Namespace, claim.Name)
+			if result.Device == "" {
+				klog.Warningf("ResourceClaim %s/%s has no device", claim.Namespace, claim.Name)
 				continue
 			}
+			allocationResult := &AllocationResult{
+				Namespace:   claim.Namespace,
+				Driver:      result.Driver,
+				Pool:        result.Pool,
+				DeviceName:  result.Device,
+				WholeDevice: result.ConsumedCapacity == nil,
+			}
+			if result.ConsumedCapacity != nil {
+				coresPerDevice := consumedCores(result.ConsumedCapacity)
+				memoryPerDevice := result.ConsumedCapacity[constants.DeviceCapacityMemory]
+				allocationResult.Cores = coresPerDevice.Value()
+				allocationResult.Memory = memoryPerDevice.Value()
+			}
+			klog.V(5).Infof("Increasing node usage for device %s on node %s: CoresUsed=%d, MemoryUsed=%d, WholeDevice=%t",
+				result.Device, nodeName, allocationResult.Cores, allocationResult.Memory, allocationResult.WholeDevice)
+			n.increaseNodeUsage(nodeName, allocationResult)
+			allocation.AllocationResults = append(allocation.AllocationResults, allocationResult)
 		}
 
 		n.Claims.Mux.Lock()
@@ -390,15 +396,22 @@ func (n *NodeDevices) deleteClaim(claim *resourceapi.ResourceClaim) {
 				return
 			}
 			for _, result := range claim.Status.Allocation.Devices.Results {
-				if result.ConsumedCapacity != nil && result.Device != "" {
-					coresPerDevice := consumedCores(result.ConsumedCapacity)
-					memoryPerDevice := result.ConsumedCapacity[constants.DeviceCapacityMemory]
+				if result.Device != "" {
+					ar := &AllocationResult{
+						Driver:      result.Driver,
+						Pool:        result.Pool,
+						DeviceName:  result.Device,
+						WholeDevice: result.ConsumedCapacity == nil,
+					}
+					if result.ConsumedCapacity != nil {
+						coresPerDevice := consumedCores(result.ConsumedCapacity)
+						memoryPerDevice := result.ConsumedCapacity[constants.DeviceCapacityMemory]
+						ar.Cores = coresPerDevice.Value()
+						ar.Memory = memoryPerDevice.Value()
+					}
 					klog.V(5).Infof("Decreasing node usage for device %s on node %s: CoresUsed=%d, MemoryUsed=%d",
-						result.Device, nodeName, coresPerDevice.Value(), memoryPerDevice.Value())
-					n.decreaseNodeUsage(nodeName, &AllocationResult{
-						Driver: result.Driver, Pool: result.Pool, DeviceName: result.Device,
-						Cores: coresPerDevice.Value(), Memory: memoryPerDevice.Value(),
-					})
+						result.Device, nodeName, ar.Cores, ar.Memory)
+					n.decreaseNodeUsage(nodeName, ar)
 				}
 			}
 		}
@@ -438,6 +451,10 @@ func (n *NodeDevices) increaseNodeUsage(nodeName string, result *AllocationResul
 
 	for _, device := range nodeInfo.Devices {
 		if device.Allocated(result) {
+			if result.WholeDevice {
+				result.Cores = device.CoresTotal
+				result.Memory = device.MemoryTotal
+			}
 			device.CoresUsed += result.Cores
 			device.MemoryUsed += result.Memory
 			klog.V(5).Infof("Updated device %s (%s) on node %s: CoresUsed=%d, MemoryUsed=%d",
@@ -462,8 +479,14 @@ func (n *NodeDevices) decreaseNodeUsage(nodeName string, result *AllocationResul
 
 	for _, device := range nodeInfo.Devices {
 		if device.Allocated(result) {
-			device.CoresUsed -= result.Cores
-			device.MemoryUsed -= result.Memory
+			cores := result.Cores
+			memory := result.Memory
+			if result.WholeDevice && cores == 0 && memory == 0 {
+				cores = device.CoresTotal
+				memory = device.MemoryTotal
+			}
+			device.CoresUsed -= cores
+			device.MemoryUsed -= memory
 			if device.CoresUsed < 0 {
 				klog.Warningf("CoresUsed is less than 0 for device %s (%s) on node %s", device.Name, device.UUID, nodeName)
 				device.CoresUsed = 0
