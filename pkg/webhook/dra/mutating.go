@@ -541,7 +541,7 @@ func (a *MutatingAdmission) addAnnotationSelectors(resourceclaim *resourceapi.Re
 			var parts []string
 			for _, v := range strings.Split(raw, ",") {
 				if v = strings.TrimSpace(v); v != "" {
-					parts = append(parts, strconv.Quote(typeNamePart(v)))
+					parts = append(parts, strconv.Quote(typeNamePart(cfg, v)))
 				}
 			}
 			match = fmt.Sprintf(`[%s].exists(t, %s.lowerAscii().contains(t))`, strings.Join(parts, ","), attr)
@@ -562,11 +562,16 @@ func (a *MutatingAdmission) addAnnotationSelectors(resourceclaim *resourceapi.Re
 	return nil
 }
 
-// typeNamePart turns a type annotation into the form the AMD driver
-// publishes productName in, lower-cased: spaces become "_" and parentheses
-// are dropped, so "Radeon RX 9060" finds "AMD_Radeon_RX_9060_XT".
-func typeNamePart(raw string) string {
-	return strings.NewReplacer(" ", "_", "(", "", ")", "").Replace(strings.ToLower(raw))
+// typeNamePart lower-cases a type annotation to match it against the
+// lower-cased productName. The AMD driver publishes the name with "_" for
+// spaces and without parentheses, so for AMD "Radeon RX 9060" becomes
+// "radeon_rx_9060" and finds "AMD_Radeon_RX_9060_XT".
+func typeNamePart(cfg *config.DRADeviceConfig, raw string) string {
+	raw = strings.ToLower(raw)
+	if cfg.Vendor != config.VendorAMD {
+		return raw
+	}
+	return strings.NewReplacer(" ", "_", "(", "", ")", "").Replace(raw)
 }
 
 // requestMemoryPercentage turns a share of each device's memory into one

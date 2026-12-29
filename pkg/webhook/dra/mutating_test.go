@@ -91,7 +91,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: "A100",
 			},
 			wantSelectors: []string{
-				`device.attributes["hami-core-gpu.project-hami.io"].productName in ["A100"]`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
 			},
 		},
 
@@ -101,7 +101,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: "A100,H100",
 			},
 			wantSelectors: []string{
-				`device.attributes["hami-core-gpu.project-hami.io"].productName in ["A100","H100"]`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100","h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
 			},
 		},
 
@@ -111,7 +111,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.NoUseTypeAnnotation: "A100,H100",
 			},
 			wantSelectors: []string{
-				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(device.attributes["hami-core-gpu.project-hami.io"].productName in ["A100","H100"])`,
+				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["a100","h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t)))`,
 			},
 		},
 
@@ -126,8 +126,8 @@ func TestAddAnnotationSelectors(t *testing.T) {
 			wantSelectors: []string{
 				`device.attributes["hami-core-gpu.project-hami.io"].uuid in ["gpu-123","gpu-456"]`,
 				`!has(device.attributes["hami-core-gpu.project-hami.io"].uuid) || !(device.attributes["hami-core-gpu.project-hami.io"].uuid in ["gpu-999"])`,
-				`device.attributes["hami-core-gpu.project-hami.io"].productName in ["A100"]`,
-				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(device.attributes["hami-core-gpu.project-hami.io"].productName in ["H100"])`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
+				`!has(device.attributes["hami-core-gpu.project-hami.io"].productName) || !(["h100"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t)))`,
 			},
 		},
 		{
@@ -150,7 +150,7 @@ func TestAddAnnotationSelectors(t *testing.T) {
 				constants.UseTypeAnnotation: `A100"x,B\C`,
 			},
 			wantSelectors: []string{
-				`device.attributes["hami-core-gpu.project-hami.io"].productName in ["A100\"x","B\\C"]`,
+				`has(device.attributes["hami-core-gpu.project-hami.io"].productName) && ["a100\"x","b\\c"].exists(t, device.attributes["hami-core-gpu.project-hami.io"].productName.lowerAscii().contains(t))`,
 			},
 		},
 		{
@@ -272,7 +272,7 @@ func TestAddAnnotationSelectorsHygon(t *testing.T) {
 	selectors := claim.Spec.Devices.Requests[0].Exactly.Selectors
 	assert.Len(t, selectors, 2)
 	assert.Equal(t, `device.attributes["dra.hygon.com"].uuid in ["HCU-123"]`, selectors[0].CEL.Expression)
-	assert.Equal(t, `device.attributes["dra.hygon.com"].productName in ["K100"]`, selectors[1].CEL.Expression)
+	assert.Equal(t, `has(device.attributes["dra.hygon.com"].productName) && ["k100"].exists(t, device.attributes["dra.hygon.com"].productName.lowerAscii().contains(t))`, selectors[1].CEL.Expression)
 }
 
 func TestAddAnnotationSelectorsEnflame(t *testing.T) {
@@ -996,6 +996,54 @@ func TestAMDTypeAnnotationsMatchPartsOfTheName(t *testing.T) {
 	assert.False(t, matches(nouse("rx 9060"), "AMD_Radeon_RX_9060_XT"))
 	assert.True(t, matches(nouse("MI300"), "AMD_Radeon_RX_9060_XT"))
 	assert.True(t, matches(nouse("MI300"), ""))
+}
+
+// HAMi matches NVIDIA and Hygon types as case-insensitive parts of the name
+// too, and the drivers publish the full name, e.g. "NVIDIA A100-SXM4-40GB".
+func TestTypeAnnotationsMatchPartsOfTheName(t *testing.T) {
+	for _, tc := range []struct {
+		vendor, driver, deviceType, useKey, noUseKey string
+	}{
+		{config.VendorNvidia, constants.NvidiaDraDriver, constants.NvidiaDeviceType, constants.UseTypeAnnotation, constants.NoUseTypeAnnotation},
+		{config.VendorHygon, constants.HygonDraDriver, constants.HygonDeviceType, constants.HygonUseTypeAnnotation, constants.HygonNoUseTypeAnnotation},
+	} {
+		cfgs, err := (&config.Config{}).DRADevices([]string{tc.vendor})
+		require.NoError(t, err)
+		matches := func(annotations map[string]string, productName string) bool {
+			claim := &resourceapi.ResourceClaim{Spec: resourceapi.ResourceClaimSpec{Devices: resourceapi.DeviceClaim{
+				Requests: []resourceapi.DeviceRequest{cfgs[0].NewPrimaryDeviceRequest()},
+			}}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+			require.NoError(t, (&MutatingAdmission{}).addAnnotationSelectors(claim, pod, cfgs[0]))
+			attrs := map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{"type": amdStr(tc.deviceType)}
+			if productName != "" {
+				attrs["productName"] = amdStr(productName)
+			}
+			return selectorsMatch(t, claim.Spec.Devices.Requests[0].Exactly.Selectors, draCEL.Device{Driver: tc.driver, Attributes: attrs})
+		}
+		use := func(v string) map[string]string { return map[string]string{tc.useKey: v} }
+		nouse := func(v string) map[string]string { return map[string]string{tc.noUseKey: v} }
+
+		switch tc.vendor {
+		case config.VendorNvidia:
+			assert.True(t, matches(use("A100"), "NVIDIA A100-SXM4-40GB"))
+			assert.True(t, matches(use("a100"), "NVIDIA A100-SXM4-40GB"))
+			assert.True(t, matches(use("V100, A100"), "NVIDIA A100-SXM4-40GB"))
+			assert.True(t, matches(use("Tesla V100"), "Tesla V100-PCIE-32GB"))
+			assert.False(t, matches(use("A100"), "Tesla V100-PCIE-32GB"))
+			assert.False(t, matches(use("A100"), ""), "a device without a name is not chosen")
+			assert.False(t, matches(nouse("A100"), "NVIDIA A100-SXM4-40GB"))
+			assert.False(t, matches(nouse("V100,a100"), "NVIDIA A100-SXM4-40GB"))
+			assert.True(t, matches(nouse("A100"), "Tesla V100-PCIE-32GB"))
+			assert.True(t, matches(nouse("A100"), ""))
+		case config.VendorHygon:
+			assert.True(t, matches(use("K100"), "K100_AI"))
+			assert.True(t, matches(use("k100_ai"), "K100_AI"))
+			assert.False(t, matches(use("Z100"), "K100_AI"))
+			assert.False(t, matches(nouse("K100"), "K100_AI"))
+			assert.True(t, matches(nouse("Z100"), "K100_AI"))
+		}
+	}
 }
 
 func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
