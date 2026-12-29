@@ -318,21 +318,25 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 			resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests[resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())] = converted
 			a.removeResource(container, corev1.ResourceName(cfg.ResourceCoreName))
 		}
-		_, hasMem := container.Resources.Limits[corev1.ResourceName(cfg.ResourceMemoryName)]
-		if memQty, ok := container.Resources.Limits[corev1.ResourceName(cfg.ResourceMemoryName)]; ok {
+		memQty, hasMem := container.Resources.Limits[corev1.ResourceName(cfg.ResourceMemoryName)]
+		// As in HAMi, a memory request of 0 sets no limit. A 0-byte claim would
+		// be rounded up to the driver's smallest slice, not the whole device.
+		hasMem = hasMem && !memQty.IsZero()
+		if hasMem {
 			memory, err := cfg.ConvertMemory(memQty)
 			if err != nil {
 				return rctNames, created, err
 			}
 			resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests["memory"] = memory
-			a.removeResource(container, corev1.ResourceName(cfg.ResourceMemoryName))
 		}
+		a.removeResource(container, corev1.ResourceName(cfg.ResourceMemoryName))
 		var pctQty *resource.Quantity
 		if pctName := corev1.ResourceName(cfg.ResourceMemoryPercentageName); pctName != "" {
 			if q, ok := container.Resources.Limits[pctName]; ok {
 				a.removeResource(container, pctName)
-				// As in HAMi, an absolute memory request wins over a percentage.
-				if !hasMem {
+				// As in HAMi, an absolute memory request wins over a percentage,
+				// and a percentage of 0 sets no limit either.
+				if !hasMem && !q.IsZero() {
 					pctQty = &q
 				}
 			}

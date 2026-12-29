@@ -651,6 +651,61 @@ func TestHandleZeroCountRequestsNoDevice(t *testing.T) {
 	}
 }
 
+// HAMi reads a memory request of 0 as no limit, e.g. from a template that
+// renders an unset value as 0. A claim asking for 0 bytes is rounded up to
+// the driver's smallest slice (1 MiB for hami-core-gpu) instead.
+func TestHandleContainerZeroMemoryIsNoLimit(t *testing.T) {
+	cfgs, err := (&config.Config{Nvidia: config.NvidiaConfig{ResourceMemoryPercentageName: "nvidia.com/gpumem-percentage"}}).DRADevices([]string{config.VendorNvidia})
+	require.NoError(t, err)
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	slice := &resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: resourceapi.ResourceSliceSpec{
+		Driver: constants.NvidiaDraDriver, Pool: resourceapi.ResourcePool{Name: "a"},
+		Devices: []resourceapi.Device{{
+			Name:       "gpu-0",
+			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{"type": amdStr(constants.NvidiaDeviceType)},
+			Capacity:   map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: *resource.NewQuantity(24576<<20, resource.BinarySI)}},
+		}},
+	}}
+	a := &MutatingAdmission{Client: fake.NewClientBuilder().WithScheme(sch).WithObjects(slice).Build(), DeviceConfigs: cfgs}
+	request := func(pod string, limits corev1.ResourceList) resourceapi.DeviceRequest {
+		c := &corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: limits}}
+		names, err := a.handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod, Namespace: "default"}}, new([]string), false)
+		require.NoError(t, err)
+		assert.Empty(t, c.Resources.Limits, "every converted resource must be stripped")
+		claim := &resourceapi.ResourceClaim{}
+		require.NoError(t, a.Client.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, claim))
+		return claim.Spec.Devices.Requests[0]
+	}
+
+	req := request("zero", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("0")})
+	require.NotNil(t, req.Exactly)
+	assert.NotContains(t, req.Exactly.Capacity.Requests, resourceapi.QualifiedName("memory"), "without a memory request the claim gets the whole device")
+
+	for pod, limits := range map[string]corev1.ResourceList{
+		"zero-pct":  {"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem-percentage": resource.MustParse("0")},
+		"zero-both": {"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("0"), "nvidia.com/gpumem-percentage": resource.MustParse("0")},
+	} {
+		req = request(pod, limits)
+		require.NotNil(t, req.Exactly, pod)
+		assert.NotContains(t, req.Exactly.Capacity.Requests, resourceapi.QualifiedName("memory"), pod)
+	}
+
+	// With 0 memory a percentage applies, as in HAMi.
+	req = request("pct", corev1.ResourceList{
+		"nvidia.com/gpu":               resource.MustParse("1"),
+		"nvidia.com/gpumem":            resource.MustParse("0"),
+		"nvidia.com/gpumem-percentage": resource.MustParse("50"),
+	})
+	require.Len(t, req.FirstAvailable, 1)
+	mem := req.FirstAvailable[0].Capacity.Requests["memory"]
+	assert.Equal(t, int64(12288)<<20, mem.Value())
+
+	req = request("abs", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("1000")})
+	mem = req.Exactly.Capacity.Requests["memory"]
+	assert.Equal(t, int64(1000)<<20, mem.Value())
+}
+
 func TestHandleContainerRejectsFractionalCount(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
@@ -1132,7 +1187,7 @@ func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
 		objs []client.Object
 		err  string
 	}{
-		{"0", slices, "must be between 1 and 100"},
+		{"-1", slices, "must be between 1 and 100"},
 		{"101", slices, "must be between 1 and 100"},
 		{"50", nil, "no gpu.amd.com devices are published"},
 	} {
