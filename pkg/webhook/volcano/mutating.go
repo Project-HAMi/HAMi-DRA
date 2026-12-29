@@ -311,11 +311,13 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 		}
 
 		if coreQty, ok := container.Resources.Limits[corev1.ResourceName(cfg.ResourceCoreName)]; ok {
-			converted, err := a.podPath().CoreCapacity(ctx, cfg, coreQty)
-			if err != nil {
-				return rctNames, created, err
+			if !coreQty.IsZero() {
+				converted, err := a.podPath().CoreCapacity(ctx, cfg, coreQty)
+				if err != nil {
+					return rctNames, created, err
+				}
+				resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests[resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())] = converted
 			}
-			resourceclaimtemplate.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests[resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())] = converted
 			a.removeResource(container, corev1.ResourceName(cfg.ResourceCoreName))
 		}
 		memQty, hasMem := container.Resources.Limits[corev1.ResourceName(cfg.ResourceMemoryName)]

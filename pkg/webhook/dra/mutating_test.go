@@ -1698,3 +1698,37 @@ func TestStripConvertedRemovesPriority(t *testing.T) {
 	assert.True(t, stripConverted(containers, nil, deviceConfigs))
 	assert.Empty(t, containers[0].Resources.Limits)
 }
+
+func TestZeroCoreRequestSetsNoLimit(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(sch))
+	require.NoError(t, resourceapi.AddToScheme(sch))
+
+	cfgs, err := (&config.Config{Amd: config.AmdConfig{ReferenceComputeUnits: 304}}).DRADevices([]string{config.VendorAMD})
+	require.NoError(t, err)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
+
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}
+	ctr := &corev1.Container{
+		Name: "c",
+		Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{
+				"amd.com/gpu":      resource.MustParse("1"),
+				"amd.com/gpumem":   resource.MustParse("8000"),
+				"amd.com/gpucores": resource.MustParse("0"),
+			},
+		},
+	}
+
+	rcNames, err := a.handleContainer(context.Background(), ctr, pod, new([]string), false)
+	require.NoError(t, err)
+	require.Len(t, rcNames, 1)
+	assert.NotContains(t, ctr.Resources.Limits, corev1.ResourceName("amd.com/gpucores"))
+
+	var claim resourceapi.ResourceClaim
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: rcNames[0]}, &claim))
+	reqs := claim.Spec.Devices.Requests[0].Exactly.Capacity.Requests
+	assert.NotContains(t, reqs, resourceapi.QualifiedName("computeUnits"), "gpucores: 0 should set no computeUnits limit")
+}
