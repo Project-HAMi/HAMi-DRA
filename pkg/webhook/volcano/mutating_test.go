@@ -631,7 +631,7 @@ func TestHandleTaskZeroMemoryIsNoLimit(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
 	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
-	cfgs, err := (&config.Config{}).DRADevices([]string{config.VendorNvidia})
+	cfgs, err := (&config.Config{Nvidia: config.NvidiaConfig{ResourceMemoryPercentageName: "nvidia.com/gpumem-percentage"}}).DRADevices([]string{config.VendorNvidia})
 	require.NoError(t, err)
 	admission := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
 	task := &vcv1alpha1.TaskSpec{
@@ -639,8 +639,9 @@ func TestHandleTaskZeroMemoryIsNoLimit(t *testing.T) {
 		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "c",
 			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-				"nvidia.com/gpu":    resource.MustParse("1"),
-				"nvidia.com/gpumem": resource.MustParse("0"),
+				"nvidia.com/gpu":               resource.MustParse("1"),
+				"nvidia.com/gpumem":            resource.MustParse("0"),
+				"nvidia.com/gpumem-percentage": resource.MustParse("0"),
 			}},
 		}}}},
 	}

@@ -334,8 +334,9 @@ func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, contain
 		if pctName := corev1.ResourceName(cfg.ResourceMemoryPercentageName); pctName != "" {
 			if q, ok := container.Resources.Limits[pctName]; ok {
 				a.removeResource(container, pctName)
-				// As in HAMi, an absolute memory request wins over a percentage.
-				if !hasMem {
+				// As in HAMi, an absolute memory request wins over a percentage,
+				// and a percentage of 0 sets no limit either.
+				if !hasMem && !q.IsZero() {
 					pctQty = &q
 				}
 			}

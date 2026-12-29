@@ -682,6 +682,15 @@ func TestHandleContainerZeroMemoryIsNoLimit(t *testing.T) {
 	require.NotNil(t, req.Exactly)
 	assert.NotContains(t, req.Exactly.Capacity.Requests, resourceapi.QualifiedName("memory"), "without a memory request the claim gets the whole device")
 
+	for pod, limits := range map[string]corev1.ResourceList{
+		"zero-pct":  {"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem-percentage": resource.MustParse("0")},
+		"zero-both": {"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("0"), "nvidia.com/gpumem-percentage": resource.MustParse("0")},
+	} {
+		req = request(pod, limits)
+		require.NotNil(t, req.Exactly, pod)
+		assert.NotContains(t, req.Exactly.Capacity.Requests, resourceapi.QualifiedName("memory"), pod)
+	}
+
 	// With 0 memory a percentage applies, as in HAMi.
 	req = request("pct", corev1.ResourceList{
 		"nvidia.com/gpu":               resource.MustParse("1"),
@@ -1127,7 +1136,7 @@ func TestHandleContainerAMDMemoryPercentage(t *testing.T) {
 		objs []client.Object
 		err  string
 	}{
-		{"0", slices, "must be between 1 and 100"},
+		{"-1", slices, "must be between 1 and 100"},
 		{"101", slices, "must be between 1 and 100"},
 		{"50", nil, "no gpu.amd.com devices are published"},
 	} {
