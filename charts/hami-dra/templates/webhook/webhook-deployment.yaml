@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "hami-dra-webhook.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.webhook.replicas | default 1 }}
+  replicas: {{ .Values.webhook.replicas | default 2 }}
   selector:
     matchLabels:
       {{- include "hami-dra-webhook.selectorLabels" . | nindent 6 }}
@@ -22,6 +22,20 @@ spec:
     spec:
       {{- include "hami.dra.webhook.imagePullSecrets" . | nindent 6 }}
       serviceAccountName: {{ include "hami.dra.webhook.fullname" . }}
+      {{- if .Values.webhook.affinity }}
+      affinity:
+        {{- toYaml .Values.webhook.affinity | nindent 8 }}
+      {{- else }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "hami-dra-webhook.selectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
       containers:
         - name: webhook
           image: {{ include "hami.dra.webhook.image" . }}

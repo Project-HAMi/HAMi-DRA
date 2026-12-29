@@ -3,6 +3,7 @@
 {{- if .Values.webhook.config.scope.excludeReleaseNamespace }}
 {{- $excludedNamespaces = concat $excludedNamespaces (list .Release.Namespace) }}
 {{- end }}
+{{- $excludedNamespaces = uniq $excludedNamespaces }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
@@ -42,7 +43,7 @@ webhooks:
     sideEffects: NoneOnDryRun
     timeoutSeconds: 10
     failurePolicy: {{ .Values.webhook.config.mutating.failurePolicy | default "Fail" }}
-{{- if .Values.webhook.config.scope.enabled }}
+{{- if and .Values.webhook.config.scope.enabled (gt (len $excludedNamespaces) 0) }}
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
@@ -81,7 +82,7 @@ webhooks:
     sideEffects: None
     timeoutSeconds: 10
     failurePolicy: Ignore
-{{- if .Values.webhook.config.scope.enabled }}
+{{- if and .Values.webhook.config.scope.enabled (gt (len $excludedNamespaces) 0) }}
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
@@ -115,7 +116,7 @@ webhooks:
     sideEffects: NoneOnDryRun
     timeoutSeconds: 10
     failurePolicy: {{ .Values.webhook.config.volcano.failurePolicy | default "Fail" }}
-{{- if .Values.webhook.config.scope.enabled }}
+{{- if and .Values.webhook.config.scope.enabled (gt (len $excludedNamespaces) 0) }}
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
@@ -154,7 +155,7 @@ webhooks:
     sideEffects: None
     timeoutSeconds: 10
     failurePolicy: Ignore
-{{- if .Values.webhook.config.scope.enabled }}
+{{- if and .Values.webhook.config.scope.enabled (gt (len $excludedNamespaces) 0) }}
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name

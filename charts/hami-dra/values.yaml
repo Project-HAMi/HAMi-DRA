@@ -122,7 +122,7 @@ kunlunResourceVMemoryName: "kunlunxin.com/vxpu-memory"
 
 # Webhook deployment configuration
 webhook:
-  replicas: 1
+  replicas: 2
   image:
     registry: ghcr.io
     repository: project-hami/hami-dra-webhook
@@ -150,13 +150,16 @@ webhook:
       cpu: 100m
       memory: 128Mi
   ## @param pdb PodDisruptionBudget for the webhook Deployment.
-  ## maxUnavailable is used instead of minAvailable so this stays safe even
-  ## with a single replica (minAvailable:1 at replicas:1 would block evictions
-  ## entirely and prevent node drains).
+  ## maxUnavailable: 1 keeps at least one replica serving during voluntary
+  ## disruptions with replicas >= 2, while still allowing evictions (node
+  ## drains) if replicas is overridden to 1.
   pdb:
     enabled: true
     maxUnavailable: 1
-  ## @param nodeSelector controllerManager node labels for pod assignment
+  ## @param affinity Affinity rules for the webhook Deployment.
+  ## When empty, defaults to a preferred podAntiAffinity spreading replicas
+  ## across nodes (kubernetes.io/hostname).
+  affinity: {}
   # Webhook configuration
   config:
     mutating:
@@ -172,8 +175,14 @@ webhook:
       # Always exclude the namespace where this chart is installed.
       excludeReleaseNamespace: true
       # Additional namespaces to exclude from webhook effects.
+      # Excluding cert-manager avoids a cluster deadlock if the webhook TLS
+      # certificate expires or the webhook is unavailable while cert-manager
+      # pods need to be recreated.
       excludedNamespaces:
         - kube-system
+        - kube-public
+        - kube-node-lease
+        - cert-manager
     volcano:
       enabled: true
       # "Fail" or "Ignore", see webhook.config.mutating.failurePolicy.
