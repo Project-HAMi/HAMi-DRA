@@ -21,6 +21,7 @@ import (
 	"math"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -71,6 +72,9 @@ type DRADeviceConfig struct {
 	// ComputeSharing requests 0 cores for a memory slice without a core
 	// request, so it shares the device's compute with other slices.
 	ComputeSharing bool
+	// DefaultCount is the device count of a container that asks for memory or
+	// cores but sets no count, like HAMi's defaultGPUNum; 0 converts no such container.
+	DefaultCount int64
 }
 
 func (c *DRADeviceConfig) EffectiveDeviceClassName() string {
@@ -185,6 +189,20 @@ func (c *DRADeviceConfig) ShareCompute(requests map[resourceapi.QualifiedName]re
 	return true
 }
 
+// Count returns the device count in limits. As in HAMi, a container that
+// asks only for memory or cores gets DefaultCount devices.
+func (c *DRADeviceConfig) Count(limits corev1.ResourceList) (resource.Quantity, bool) {
+	if q, ok := limits[corev1.ResourceName(c.ResourceCountName)]; ok || c.DefaultCount <= 0 {
+		return q, ok
+	}
+	for _, name := range []string{c.ResourceMemoryName, c.ResourceMemoryPercentageName, c.ResourceCoreName} {
+		if _, ok := limits[corev1.ResourceName(name)]; ok && name != "" {
+			return *resource.NewQuantity(c.DefaultCount, resource.DecimalSI), true
+		}
+	}
+	return resource.Quantity{}, false
+}
+
 func draDeviceFromNvidia(c *NvidiaConfig) *DRADeviceConfig {
 	if c == nil {
 		c = &NvidiaConfig{}
@@ -206,6 +224,7 @@ func draDeviceFromNvidia(c *NvidiaConfig) *DRADeviceConfig {
 		NoUseTypeAnnotation:          constants.NoUseTypeAnnotation,
 		TypeSubstringMatch:           true,
 		ReferenceComputeUnits:        0,
+		DefaultCount:                 int64(c.DefaultGPUNum),
 	}
 }
 
