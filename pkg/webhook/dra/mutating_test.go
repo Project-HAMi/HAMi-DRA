@@ -1699,40 +1699,6 @@ func TestStripConvertedRemovesPriority(t *testing.T) {
 	assert.Empty(t, containers[0].Resources.Limits)
 }
 
-func TestZeroCoreRequestSetsNoLimit(t *testing.T) {
-	sch := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(sch))
-	require.NoError(t, resourceapi.AddToScheme(sch))
-
-	cfgs, err := (&config.Config{Amd: config.AmdConfig{ReferenceComputeUnits: 304}}).DRADevices([]string{config.VendorAMD})
-	require.NoError(t, err)
-
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
-	a := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
-
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}
-	ctr := &corev1.Container{
-		Name: "c",
-		Resources: corev1.ResourceRequirements{
-			Limits: corev1.ResourceList{
-				"amd.com/gpu":      resource.MustParse("1"),
-				"amd.com/gpumem":   resource.MustParse("8000"),
-				"amd.com/gpucores": resource.MustParse("0"),
-			},
-		},
-	}
-
-	rcNames, err := a.handleContainer(context.Background(), ctr, pod, new([]string), false)
-	require.NoError(t, err)
-	require.Len(t, rcNames, 1)
-	assert.NotContains(t, ctr.Resources.Limits, corev1.ResourceName("amd.com/gpucores"))
-
-	var claim resourceapi.ResourceClaim
-	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: rcNames[0]}, &claim))
-	reqs := claim.Spec.Devices.Requests[0].Exactly.Capacity.Requests
-	assert.NotContains(t, reqs, resourceapi.QualifiedName("computeUnits"), "gpucores: 0 should set no computeUnits limit")
-}
-
 // As in HAMi, a container that asks only for GPU memory gets defaultGPUNum
 // GPUs. Left unconverted, nvidia.com/gpumem is a resource no node offers.
 func TestHandleMemoryWithoutCountGetsDefaultGPUNum(t *testing.T) {
@@ -1829,4 +1795,40 @@ func TestHandleContainerMemorySliceGetsDefaultCores(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, int64(30), got.Value())
 	assert.Nil(t, cores("whole", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}), "a whole GPU keeps all its cores")
+}
+
+func TestZeroCoreRequestSetsNoLimit(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(sch))
+	require.NoError(t, resourceapi.AddToScheme(sch))
+
+	cfgs, err := (&config.Config{Amd: config.AmdConfig{ReferenceComputeUnits: 304}}).DRADevices([]string{config.VendorAMD})
+	require.NoError(t, err)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
+
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}}
+	ctr := &corev1.Container{
+		Name: "c",
+		Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{
+				"amd.com/gpu":      resource.MustParse("1"),
+				"amd.com/gpumem":   resource.MustParse("8000"),
+				"amd.com/gpucores": resource.MustParse("0"),
+			},
+		},
+	}
+
+	rcNames, err := a.handleContainer(context.Background(), ctr, pod, new([]string), false)
+	require.NoError(t, err)
+	require.Len(t, rcNames, 1)
+	assert.NotContains(t, ctr.Resources.Limits, corev1.ResourceName("amd.com/gpucores"))
+
+	var claim resourceapi.ResourceClaim
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: rcNames[0]}, &claim))
+	reqs := claim.Spec.Devices.Requests[0].Exactly.Capacity.Requests
+	// Left out, the driver's default would take all of them.
+	cus, ok := reqs["computeUnits"]
+	assert.True(t, ok && cus.IsZero(), "gpucores: 0 must ask for 0 computeUnits, got %v", reqs)
 }

@@ -297,19 +297,17 @@ func (a *MutatingAdmission) handleContainer(ctx context.Context, container *core
 		}
 
 		if coreQty, ok := container.Resources.Limits[corev1.ResourceName(cfg.ResourceCoreName)]; ok {
-			if !coreQty.IsZero() {
-				coreCfg, err := a.withReferenceComputeUnits(ctx, cfg)
-				if err != nil {
-					cleanup()
-					return nil, err
-				}
-				converted, err := coreCfg.ConvertCores(coreQty)
-				if err != nil {
-					cleanup()
-					return nil, err
-				}
-				resourceclaim.Spec.Devices.Requests[0].Exactly.Capacity.Requests[resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())] = converted
+			coreCfg, err := a.withReferenceComputeUnits(ctx, cfg)
+			if err != nil {
+				cleanup()
+				return nil, err
 			}
+			converted, err := coreCfg.ConvertCores(coreQty)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+			resourceclaim.Spec.Devices.Requests[0].Exactly.Capacity.Requests[resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())] = converted
 			a.removeResource(container, corev1.ResourceName(cfg.ResourceCoreName))
 		}
 		memQty, hasMem := container.Resources.Limits[corev1.ResourceName(cfg.ResourceMemoryName)]

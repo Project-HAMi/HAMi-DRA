@@ -680,7 +680,8 @@ func TestHandleTaskZeroCoresIsNoLimit(t *testing.T) {
 	assert.Empty(t, task.Template.Spec.Containers[0].Resources.Limits, "every converted resource must be stripped")
 	rct := &resourceapi.ResourceClaimTemplate{}
 	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, rct))
-	assert.NotContains(t, rct.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests, resourceapi.QualifiedName("computeUnits"))
+	cus, ok := rct.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests["computeUnits"]
+	assert.True(t, ok && cus.IsZero(), "gpucores: 0 must ask for 0 computeUnits")
 }
 
 // kubectl apply patches a job as JSON merge patch, so a re-applied job has
