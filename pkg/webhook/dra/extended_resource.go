@@ -36,12 +36,11 @@ func ExtendedResourceWarnings(ctx context.Context, c client.Reader, cfgs []*conf
 	used := map[string]bool{}
 	for _, container := range containers {
 		for _, cfg := range cfgs {
-			// Core and memory are only stripped together with the count.
-			if q, ok := container.Resources.Limits[corev1.ResourceName(cfg.ResourceCountName)]; !ok || q.Sign() <= 0 {
+			// Core and memory are only stripped together with a count, set or default.
+			if q, ok := cfg.Count(container.Resources.Limits); !ok || q.Sign() <= 0 {
 				continue
 			}
-			used[cfg.ResourceCountName] = true
-			for _, name := range []string{cfg.ResourceCoreName, cfg.ResourceMemoryName, cfg.ResourceMemoryPercentageName} {
+			for _, name := range []string{cfg.ResourceCountName, cfg.ResourceCoreName, cfg.ResourceMemoryName, cfg.ResourceMemoryPercentageName} {
 				if _, ok := container.Resources.Limits[corev1.ResourceName(name)]; ok {
 					used[name] = true
 				}
