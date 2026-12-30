@@ -75,6 +75,9 @@ type DRADeviceConfig struct {
 	// DefaultCount is the device count of a container that asks for memory or
 	// cores but sets no count, like HAMi's defaultGPUNum; 0 converts no such container.
 	DefaultCount int64
+	// DefaultCores is the core request of a memory slice that names no cores,
+	// like HAMi's defaultCores; nil leaves it to the driver's default.
+	DefaultCores *resource.Quantity
 }
 
 func (c *DRADeviceConfig) EffectiveDeviceClassName() string {
@@ -225,6 +228,8 @@ func draDeviceFromNvidia(c *NvidiaConfig) *DRADeviceConfig {
 		TypeSubstringMatch:           true,
 		ReferenceComputeUnits:        0,
 		DefaultCount:                 int64(c.DefaultGPUNum),
+		// 0, HAMi's default, sets no limit, so memory slices share the GPU.
+		DefaultCores: resource.NewQuantity(int64(c.DefaultCores), resource.DecimalSI),
 	}
 }
 

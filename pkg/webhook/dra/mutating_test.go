@@ -1768,3 +1768,31 @@ func TestHandleRejectsCoresOutOfRange(t *testing.T) {
 		assert.Empty(t, claims.Items)
 	}
 }
+
+// As in HAMi, a memory slice without nvidia.com/gpucores gets defaultCores,
+// 0 by default, which sets no limit. The driver's default is all 100 cores,
+// so a second memory slice would never fit on the same GPU.
+func TestHandleContainerMemorySliceGetsDefaultCores(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	a := &MutatingAdmission{Client: fake.NewClientBuilder().WithScheme(sch).Build(), DeviceConfig: defaultNvidiaDeviceConfig()}
+	cores := func(pod string, limits corev1.ResourceList) *resource.Quantity {
+		c := &corev1.Container{Name: "c", Resources: corev1.ResourceRequirements{Limits: limits}}
+		names, err := a.handleContainer(context.Background(), c, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod, Namespace: "default"}}, new([]string), false)
+		require.NoError(t, err)
+		claim := &resourceapi.ResourceClaim{}
+		require.NoError(t, a.Client.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, claim))
+		if q, ok := claim.Spec.Devices.Requests[0].Exactly.Capacity.Requests["cores"]; ok {
+			return &q
+		}
+		return nil
+	}
+
+	got := cores("mem", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("1000")})
+	require.NotNil(t, got)
+	assert.True(t, got.IsZero(), "got %s cores", got)
+	got = cores("mem-cores", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("1000"), "nvidia.com/gpucores": resource.MustParse("30")})
+	require.NotNil(t, got)
+	assert.Equal(t, int64(30), got.Value())
+	assert.Nil(t, cores("whole", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}), "a whole GPU keeps all its cores")
+}

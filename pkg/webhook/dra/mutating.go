@@ -683,6 +683,12 @@ func (a *MutatingAdmission) completeClaim(ctx context.Context, claim *resourceap
 	}
 	exactly := claim.Spec.Devices.Requests[0].Exactly
 	_, hasMem := exactly.Capacity.Requests["memory"]
+	cores := resourceapi.QualifiedName(cfg.EffectiveCoreCapacityName())
+	if _, ok := exactly.Capacity.Requests[cores]; !ok && cfg.DefaultCores != nil && (hasMem || pctQty != nil) {
+		// Without it the slice takes the driver's default, all cores, and
+		// no other slice fits on the device.
+		exactly.Capacity.Requests[cores] = *cfg.DefaultCores
+	}
 	if cfg.ShareCompute(exactly.Capacity.Requests, hasMem || pctQty != nil) {
 		if err := a.checkComputeSharing(ctx, cfg, exactly.Selectors); err != nil {
 			return err
