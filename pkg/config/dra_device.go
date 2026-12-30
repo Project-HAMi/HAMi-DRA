@@ -71,6 +71,9 @@ type DRADeviceConfig struct {
 	// ComputeSharing requests 0 cores for a memory slice without a core
 	// request, so it shares the device's compute with other slices.
 	ComputeSharing bool
+	// DefaultCores is the core request of a memory slice that names no cores,
+	// like HAMi's defaultCores; nil leaves it to the driver's default.
+	DefaultCores *resource.Quantity
 }
 
 func (c *DRADeviceConfig) EffectiveDeviceClassName() string {
@@ -201,6 +204,8 @@ func draDeviceFromNvidia(c *NvidiaConfig) *DRADeviceConfig {
 		NoUseTypeAnnotation:          constants.NoUseTypeAnnotation,
 		TypeSubstringMatch:           true,
 		ReferenceComputeUnits:        0,
+		// 0, HAMi's default, sets no limit, so memory slices share the GPU.
+		DefaultCores: resource.NewQuantity(int64(c.DefaultCores), resource.DecimalSI),
 	}
 }
 
