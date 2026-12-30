@@ -261,7 +261,7 @@ func TestConvertCoresAcceptsWholeNumberForms(t *testing.T) {
 		_, err := cfg.ConvertCores(resource.MustParse(cores))
 		assert.NoError(t, err, cores)
 	}
-	for _, cores := range []string{"101", "500m", "-1"} {
+	for _, cores := range []string{"101", "500m", "-1", "99.9999999", "1e18", "2Ei"} {
 		_, err := cfg.ConvertCores(resource.MustParse(cores))
 		assert.Error(t, err, cores)
 	}
