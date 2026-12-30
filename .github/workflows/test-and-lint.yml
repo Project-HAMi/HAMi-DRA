@@ -121,6 +121,24 @@ jobs:
           print("NVIDIA-enabled render: pods get/list/watch/patch present in driver ClusterRole")
           '
 
+      - name: Check monitor ports with custom bind addresses
+        run: |
+          helm template hami-dra ./charts/hami-dra \
+            --set-string monitor.metricsBindAddress=0.0.0.0:9091 \
+            --set-string monitor.healthProbeBindAddress=:9092 \
+            | python3 -c '
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(sys.stdin) if d and d["metadata"]["name"] == "hami-dra-monitor"]
+          deploy = next(d for d in docs if d["kind"] == "Deployment")
+          service = next(d for d in docs if d["kind"] == "Service")
+          container = deploy["spec"]["template"]["spec"]["containers"][0]
+          ports = {p["name"]: p["containerPort"] for p in container["ports"]}
+          assert ports == {"metrics": 9091, "health": 9092}, ports
+          assert {p["targetPort"]: p["port"] for p in service["spec"]["ports"]} == ports
+          for probe in ("livenessProbe", "readinessProbe"):
+              assert container[probe]["httpGet"]["port"] == "health", container[probe]
+          '
+
       - name: Check webhook HA defaults and excluded namespaces
         run: |
           helm template hami-dra ./charts/hami-dra --namespace hami-dra-system \

@@ -1,4 +1,6 @@
 {{- if .Values.monitor.enabled }}
+{{- $metrics := .Values.monitor.metricsBindAddress | default ":8080" }}
+{{- $health := .Values.monitor.healthProbeBindAddress | default ":8000" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,8 +38,8 @@ spec:
           command:
             - /bin/monitor
             - --v={{ .Values.monitor.logLevel | default 2 }}
-            - --metrics-bind-address={{ .Values.monitor.metricsBindAddress | default ":8080" }}
-            - --health-probe-bind-address={{ .Values.monitor.healthProbeBindAddress | default ":8000" }}
+            - --metrics-bind-address={{ $metrics }}
+            - --health-probe-bind-address={{ $health }}
             - --kube-api-qps={{ .Values.monitor.kubeAPIQPS | default 40.0 }}
             - --kube-api-burst={{ .Values.monitor.kubeAPIBurst | default 60 }}
             - --collect-interval={{ .Values.monitor.collectInterval | default "30s" }}
@@ -49,10 +51,12 @@ spec:
             {{- /* --device-config-file is not passed: the monitor reads /device-config.yaml by default,
             so older images that lack the flag still start. */}}
           ports:
-            - containerPort: 8080
+            {{- if ne $metrics "0" }}
+            - containerPort: {{ include "hami.dra.monitor.bindPort" $metrics }}
               name: metrics
               protocol: TCP
-            - containerPort: 8000
+            {{- end }}
+            - containerPort: {{ include "hami.dra.monitor.bindPort" $health }}
               name: health
               protocol: TCP
           {{- if .Values.monitor.resources }}
@@ -66,7 +70,7 @@ spec:
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 8000
+              port: health
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
@@ -74,7 +78,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /readyz
-              port: 8000
+              port: health
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
