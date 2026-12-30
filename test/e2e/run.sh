@@ -147,4 +147,4 @@ kubectl wait -n hami-dra-workloads "resourceclaim/${multi_nvidia_claim}" --for=d
 kubectl wait -n hami-dra-workloads "resourceclaim/${init_claim}" --for=jsonpath='{.status.allocation}' --timeout=180s
 test "$(kubectl get -n hami-dra-workloads "resourceclaim/${init_claim}" -o jsonpath='{.spec.devices.requests[0].exactly.count}')" = 1
 test "$(kubectl get -n hami-dra-workloads "resourceclaim/${init_claim}" -o jsonpath='{.spec.devices.requests[0].exactly.deviceClassName}')" = hami-core-gpu.project-hami.io
-test "$(kubectl get pod -n hami-dra-workloads init-gpu -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].status}')" = True
+kubectl wait -n hami-dra-workloads pod/init-gpu --for=condition=PodScheduled --timeout=120s
