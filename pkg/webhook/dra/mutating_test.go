@@ -1698,3 +1698,36 @@ func TestStripConvertedRemovesPriority(t *testing.T) {
 	assert.True(t, stripConverted(containers, nil, deviceConfigs))
 	assert.Empty(t, containers[0].Resources.Limits)
 }
+
+// Core requests are a percentage of one device, as in HAMi, which rejects any
+// other value. A claim asking for more than a device has never schedules.
+func TestHandleRejectsCoresOutOfRange(t *testing.T) {
+	for _, cores := range []string{"101", "150", "500m"} {
+		sch := runtime.NewScheme()
+		require.NoError(t, scheme.AddToScheme(sch))
+		fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+		a := &MutatingAdmission{Decoder: admission.NewDecoder(sch), Client: fakeClient, DeviceConfig: defaultNvidiaDeviceConfig()}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name: "worker",
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+					"nvidia.com/gpu":      resource.MustParse("1"),
+					"nvidia.com/gpucores": resource.MustParse(cores),
+				}},
+			}}},
+		}
+		raw, err := json.Marshal(pod)
+		require.NoError(t, err)
+		resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: "default",
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+		require.False(t, resp.Allowed, "gpucores %s must be rejected", cores)
+		assert.Contains(t, resp.Result.Message, "nvidia.com/gpucores must be a whole number from 0 to 100, got "+cores)
+		claims := &resourceapi.ResourceClaimList{}
+		require.NoError(t, fakeClient.List(context.Background(), claims))
+		assert.Empty(t, claims.Items)
+	}
+}

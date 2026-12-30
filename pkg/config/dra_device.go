@@ -154,6 +154,11 @@ func (c *DRADeviceConfig) ConvertMemory(memQty resource.Quantity) (resource.Quan
 }
 
 func (c *DRADeviceConfig) ConvertCores(coreQty resource.Quantity) (resource.Quantity, error) {
+	// Cores are a percentage of one device. HAMi rejects other values; a claim
+	// asking for more than a device has would stay pending for good.
+	if coreQty.Sign() < 0 || coreQty.CmpInt64(100) > 0 || coreQty.CmpInt64(coreQty.Value()) != 0 {
+		return resource.Quantity{}, fmt.Errorf("%s must be a whole number from 0 to 100, got %s", c.ResourceCoreName, coreQty.String())
+	}
 	if (c.DeviceType == constants.HygonDeviceType || c.DeviceType == constants.AmdDeviceType) && c.ReferenceComputeUnits <= 0 {
 		return resource.Quantity{}, fmt.Errorf("referenceComputeUnits must be configured to convert %s requests", c.ResourceCoreName)
 	}
