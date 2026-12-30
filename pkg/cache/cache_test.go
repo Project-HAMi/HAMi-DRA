@@ -1052,8 +1052,19 @@ func TestCache_WholeDeviceAllocationWithoutConsumedCapacity(t *testing.T) {
 		},
 	}
 
-	c.onAddSlice(slice)
+	// Admin access leaves the device free, so it must not count.
+	admin := claim.DeepCopy()
+	admin.Name = "admin-claim"
+	admin.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
+
 	c.onAddClaim(claim)
+	c.onAddClaim(admin)
+	before := *c.GetAllClaims()["default/whole-gpu-claim"].AllocationResults[0]
+	c.onAddSlice(slice)
+	// The collector reads the results without the lock.
+	if after := *c.GetAllClaims()["default/whole-gpu-claim"].AllocationResults[0]; after != before {
+		t.Fatalf("a slice changed a published result from %+v to %+v", before, after)
+	}
 
 	devices := c.NodeDevices.GetDevices("node-1")
 	if len(devices) != 1 {
@@ -1074,5 +1085,12 @@ func TestCache_WholeDeviceAllocationWithoutConsumedCapacity(t *testing.T) {
 	if devices[0].CoresUsed != 0 || devices[0].MemoryUsed != 0 {
 		t.Fatalf("expected usage released after claim deletion, got cores=%d, memory=%d",
 			devices[0].CoresUsed, devices[0].MemoryUsed)
+	}
+
+	c.onAddClaim(claim)
+	c.onDeleteClaim(admin)
+	if used := c.GetDevices("node-1")[0]; used.CoresUsed != 32 || used.MemoryUsed != 16<<30 {
+		t.Fatalf("expected the admin claim's deletion to keep the whole device in use, got cores=%d, memory=%d",
+			used.CoresUsed, used.MemoryUsed)
 	}
 }

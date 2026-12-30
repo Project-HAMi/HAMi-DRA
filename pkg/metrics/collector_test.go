@@ -163,6 +163,24 @@ vGPUDeviceCoreAllocated{devicebrand="NVIDIA",deviceidx="1",devicename="gpu1",dev
 	}
 }
 
+func TestCollect_PodMetricsWholeDevice(t *testing.T) {
+	col := newPodTestCollector(
+		[]*cache.NodeDevice{{Name: "gpu0", UUID: "uuid-1", CoresTotal: 32, CoreScale: 32, MemoryTotal: 16 << 30}},
+		[]*cache.AllocationResult{{Namespace: "default", DeviceName: "gpu0", WholeDevice: true}},
+	)
+	want := `
+# HELP hami_dra_vgpu_core_allocated_ratio vGPU Device core allocated for a container
+# TYPE hami_dra_vgpu_core_allocated_ratio gauge
+hami_dra_vgpu_core_allocated_ratio{device_uuid="uuid-1",namespace="default",node="node1",pod="pod1"} 1
+# HELP hami_dra_vgpu_memory_allocated_bytes vGPU Device memory allocated for a container
+# TYPE hami_dra_vgpu_memory_allocated_bytes gauge
+hami_dra_vgpu_memory_allocated_bytes{device_uuid="uuid-1",namespace="default",node="node1",pod="pod1"} 1.7179869184e+10
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(want), "hami_dra_vgpu_core_allocated_ratio", "hami_dra_vgpu_memory_allocated_bytes"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCollect_PodMetricsMatchDriver(t *testing.T) {
 	col := newPodTestCollector(
 		[]*cache.NodeDevice{
