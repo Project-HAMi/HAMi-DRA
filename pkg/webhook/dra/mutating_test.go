@@ -1699,6 +1699,76 @@ func TestStripConvertedRemovesPriority(t *testing.T) {
 	assert.Empty(t, containers[0].Resources.Limits)
 }
 
+// As in HAMi, a container that asks only for GPU memory gets defaultGPUNum
+// GPUs. Left unconverted, nvidia.com/gpumem is a resource no node offers.
+func TestHandleMemoryWithoutCountGetsDefaultGPUNum(t *testing.T) {
+	cfgs, err := (&config.Config{Nvidia: config.NvidiaConfig{DefaultGPUNum: 1}}).DRADevices([]string{config.VendorNvidia})
+	require.NoError(t, err)
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	a := &MutatingAdmission{Decoder: admission.NewDecoder(sch), Client: fakeClient, DeviceConfigs: cfgs}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "worker",
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				"nvidia.com/gpumem": resource.MustParse("1000"),
+			}},
+		}}},
+	}
+	raw, err := json.Marshal(pod)
+	require.NoError(t, err)
+	resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default",
+		Operation: admissionv1.Create,
+		Object:    runtime.RawExtension{Raw: raw},
+	}})
+	require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
+	podClaims := patchedPodResourceClaims(t, resp)
+	require.Len(t, podClaims, 1)
+
+	claim := &resourceapi.ResourceClaim{}
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: podClaims[0].Name}, claim))
+	request := claim.Spec.Devices.Requests[0].Exactly
+	assert.Equal(t, int64(1), request.Count)
+	mem := request.Capacity.Requests["memory"]
+	assert.Equal(t, int64(1000)<<20, mem.Value())
+}
+
+// Core requests are a percentage of one device, as in HAMi, which rejects any
+// other value. A claim asking for more than a device has never schedules.
+func TestHandleRejectsCoresOutOfRange(t *testing.T) {
+	for _, cores := range []string{"101", "150", "500m"} {
+		sch := runtime.NewScheme()
+		require.NoError(t, scheme.AddToScheme(sch))
+		fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+		a := &MutatingAdmission{Decoder: admission.NewDecoder(sch), Client: fakeClient, DeviceConfig: defaultNvidiaDeviceConfig()}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name: "worker",
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+					"nvidia.com/gpu":      resource.MustParse("1"),
+					"nvidia.com/gpucores": resource.MustParse(cores),
+				}},
+			}}},
+		}
+		raw, err := json.Marshal(pod)
+		require.NoError(t, err)
+		resp := a.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: "default",
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+		require.False(t, resp.Allowed, "gpucores %s must be rejected", cores)
+		assert.Contains(t, resp.Result.Message, "nvidia.com/gpucores must be a whole number from 0 to 100, got "+cores)
+		claims := &resourceapi.ResourceClaimList{}
+		require.NoError(t, fakeClient.List(context.Background(), claims))
+		assert.Empty(t, claims.Items)
+	}
+}
+
 // As in HAMi, a memory slice without nvidia.com/gpucores gets defaultCores,
 // 0 by default, which sets no limit. The driver's default is all 100 cores,
 // so a second memory slice would never fit on the same GPU.
