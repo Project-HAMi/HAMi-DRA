@@ -83,7 +83,7 @@ func (c *Cache) Start(ctx context.Context) error {
 
 	// First, set up ResourceSlice informer and handlers
 	sliceInformer := informerFactory.Resource().V1().ResourceSlices().Informer()
-	_, err := sliceInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	sliceHandler, err := sliceInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    c.onAddSlice,
 		UpdateFunc: c.onUpdateSlice,
 		DeleteFunc: c.onDeleteSlice,
@@ -96,10 +96,9 @@ func (c *Cache) Start(ctx context.Context) error {
 	klog.V(5).Info("Starting informer factory")
 	informerFactory.Start(c.stopCh)
 
-	// Wait for ResourceSlice to sync completely before registering ResourceClaim handlers
-	// This ensures that all node/device information is available when processing ResourceClaim events
+	// An informer can finish its initial list before the handler has populated NodeDevices.
 	klog.V(5).Info("Waiting for ResourceSlice cache to sync")
-	if !cache.WaitForCacheSync(waitStop, sliceInformer.HasSynced) {
+	if !cache.WaitForCacheSync(waitStop, sliceHandler.HasSynced) {
 		return fmt.Errorf("failed to sync ResourceSlice informer: %w", context.Cause(ctx))
 	}
 	klog.V(5).Info("ResourceSlice cache synced successfully")
@@ -107,7 +106,7 @@ func (c *Cache) Start(ctx context.Context) error {
 	// Now set up ResourceClaim informer handlers
 	// ResourceSlice data is already available, so ResourceClaim handlers can safely reference it
 	claimInformer := informerFactory.Resource().V1().ResourceClaims().Informer()
-	_, err = claimInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	claimHandler, err := claimInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    c.onAddClaim,
 		UpdateFunc: c.onUpdateClaim,
 		DeleteFunc: c.onDeleteClaim,
@@ -116,10 +115,9 @@ func (c *Cache) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to add ResourceClaim event handler: %w", err)
 	}
 
-	// Wait for ResourceClaim to sync
-	// Note: The informer may have already synced, but we need to ensure it's synced after handlers are registered
+	// The claim informer may already be synced when this handler joins. Wait for its replay.
 	klog.V(5).Info("Waiting for ResourceClaim cache to sync")
-	if !cache.WaitForCacheSync(waitStop, claimInformer.HasSynced) {
+	if !cache.WaitForCacheSync(waitStop, claimHandler.HasSynced) {
 		return fmt.Errorf("failed to sync ResourceClaim informer: %w", context.Cause(ctx))
 	}
 	klog.V(5).Info("ResourceClaim cache synced successfully")
