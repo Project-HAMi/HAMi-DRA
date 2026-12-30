@@ -254,3 +254,15 @@ func TestDRADeviceAMDWithOtherVendors(t *testing.T) {
 	_, err = (&Config{Amd: AmdConfig{ResourceCountName: "nvidia.com/gpu"}}).DRADevices([]string{VendorNvidia, VendorAMD})
 	assert.ErrorContains(t, err, "configured by both")
 }
+
+func TestConvertCoresAcceptsWholeNumberForms(t *testing.T) {
+	cfg := &DRADeviceConfig{ResourceCoreName: "nvidia.com/gpucores"}
+	for _, cores := range []string{"0", "1000m", "1.0", "100"} {
+		_, err := cfg.ConvertCores(resource.MustParse(cores))
+		assert.NoError(t, err, cores)
+	}
+	for _, cores := range []string{"101", "500m", "-1", "99.9999999", "1e18", "2Ei"} {
+		_, err := cfg.ConvertCores(resource.MustParse(cores))
+		assert.Error(t, err, cores)
+	}
+}

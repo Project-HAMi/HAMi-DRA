@@ -82,6 +82,40 @@ func TestCache_Start_Stop(t *testing.T) {
 	}
 }
 
+func TestCache_StartWaitsForInitialHandlers(t *testing.T) {
+	for name, obj := range map[string]runtime.Object{
+		"slice": createTestResourceSlice("slice-a", "node-1", "gpu-0", "uuid-a"),
+		"claim": createTestResourceClaim("claim-a", "default", "node-1", "gpu-0", 30, 1024),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := NewCacheWithClient(fake.NewSimpleClientset(obj))
+			defer c.Stop()
+
+			// Keep the initial add handler from updating NodeDevices while the
+			// informer is free to finish populating its own store.
+			c.NodeDevices.update.Lock()
+			done := make(chan error, 1)
+			go func() { done <- c.Start(t.Context()) }()
+			select {
+			case err := <-done:
+				c.NodeDevices.update.Unlock()
+				t.Fatalf("Start returned with an initial handler blocked: err=%v, ready=%v", err, c.IsReady())
+			case <-time.After(500 * time.Millisecond):
+				c.NodeDevices.update.Unlock()
+			}
+
+			select {
+			case err := <-done:
+				if err != nil || !c.IsReady() {
+					t.Fatalf("Start returned %v, ready=%v", err, c.IsReady())
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("cache did not become ready after releasing the handler")
+			}
+		})
+	}
+}
+
 func TestCache_StartReturnsWhenContextEnds(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	client.PrependReactor("list", "resourceslices", func(k8stesting.Action) (bool, runtime.Object, error) {

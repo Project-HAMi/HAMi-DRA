@@ -1,4 +1,6 @@
 {{- if .Values.monitor.enabled }}
+{{- $metrics := .Values.monitor.metricsBindAddress | default ":8080" }}
+{{- $health := .Values.monitor.healthProbeBindAddress | default ":8000" }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -11,15 +13,17 @@ spec:
   selector:
     {{- include "hami-dra-monitor.selectorLabels" . | nindent 4 }}
   ports:
-    - port: 8080
-      targetPort: 8080
+    {{- if ne $metrics "0" }}
+    - port: {{ include "hami.dra.monitor.bindPort" $metrics }}
+      targetPort: metrics
       name: metrics
       protocol: TCP
       {{- if and (eq (.Values.monitor.service.type | default "ClusterIP") "NodePort") .Values.monitor.service.nodePort.metrics }}
       nodePort: {{ .Values.monitor.service.nodePort.metrics }}
       {{- end }}
-    - port: 8000
-      targetPort: 8000
+    {{- end }}
+    - port: {{ include "hami.dra.monitor.bindPort" $health }}
+      targetPort: health
       name: health
       protocol: TCP
 {{- end }}
