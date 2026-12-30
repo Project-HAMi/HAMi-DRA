@@ -285,7 +285,7 @@ func jobOwner(job *vcv1alpha1.Job) string {
 func (a *MutatingAdmission) handleContainerTemplate(ctx context.Context, container *corev1.Container, namespace, jobName, taskName, owner string, annotations map[string]string, storedTask *vcv1alpha1.TaskSpec) (rctNames, created []string, err error) {
 	for _, cfg := range a.configs() {
 		countResourceName := corev1.ResourceName(cfg.ResourceCountName)
-		countQty, ok := container.Resources.Limits[countResourceName]
+		countQty, ok := cfg.Count(container.Resources.Limits)
 		// As with the device plugin, a zero count asks for no device. A claim
 		// with count 0 would be defaulted to one whole device.
 		if !ok || countQty.Sign() <= 0 {

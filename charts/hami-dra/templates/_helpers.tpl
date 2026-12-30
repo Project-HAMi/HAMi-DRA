@@ -285,6 +285,15 @@ app.kubernetes.io/component: webhook
 {{- printf "%s-%s" (include "common.names.fullname" .) "monitor" | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
+{{/* Use the final colon so bracketed IPv6 addresses work as well as :port. */}}
+{{- define "hami.dra.monitor.bindPort" -}}
+{{- $port := regexFind ":[0-9]+$" . | trimPrefix ":" | atoi -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail (printf "invalid monitor bind address %q: expected a port between 1 and 65535" .) -}}
+{{- end -}}
+{{- $port -}}
+{{- end -}}
+
 {{- define "hami.dra.monitor.image" -}}
 {{ include "common.images.image" (dict "imageRoot" .Values.monitor.image "global" .Values.global) }}
 {{- end -}}

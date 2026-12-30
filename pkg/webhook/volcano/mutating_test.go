@@ -1004,3 +1004,28 @@ func TestHandleUpdateKeepsLegacyTemplateName(t *testing.T) {
 	newName := dra.ClaimName("nvidia", "default", "new-job", "t", "c")
 	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: newName}, &resourceapi.ResourceClaimTemplate{}))
 }
+
+func TestHandleTaskCoresWithoutCountGetsDefaultGPUNum(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	cfgs, err := (&config.Config{Nvidia: config.NvidiaConfig{DefaultGPUNum: 1}}).DRADevices([]string{config.VendorNvidia})
+	require.NoError(t, err)
+	admission := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
+	task := &vcv1alpha1.TaskSpec{
+		Name: "t",
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name:      "c",
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpucores": resource.MustParse("30")}},
+		}}}},
+	}
+	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
+
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
+	require.NoError(t, err)
+	require.Len(t, names, 1)
+	assert.Empty(t, task.Template.Spec.Containers[0].Resources.Limits, "every converted resource must be stripped")
+	rct := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, rct))
+	assert.Equal(t, int64(1), rct.Spec.Spec.Devices.Requests[0].Exactly.Count)
+}
