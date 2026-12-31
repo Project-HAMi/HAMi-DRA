@@ -139,6 +139,26 @@ jobs:
               assert container[probe]["httpGet"]["port"] == "health", container[probe]
           '
 
+      - name: Check monitor with metrics disabled
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess, yaml
+          for flag in ("--set", "--set-string"):
+              output = subprocess.check_output([
+                  "helm", "template", "hami-dra", "./charts/hami-dra", flag, "monitor.metricsBindAddress=0"
+              ])
+              specs = {
+                  d["kind"]: d["spec"] for d in yaml.safe_load_all(output)
+                  if d and d["kind"] in ("Deployment", "Service") and d["metadata"]["name"] == "hami-dra-monitor"
+              }
+              container = specs["Deployment"]["template"]["spec"]["containers"][0]
+              assert "--metrics-bind-address=0" in container["command"], container["command"]
+              assert [p["name"] for p in container["ports"]] == ["health"], container["ports"]
+              assert [p["name"] for p in specs["Service"]["ports"]] == ["health"], specs["Service"]["ports"]
+              for probe in ("livenessProbe", "readinessProbe"):
+                  assert container[probe]["httpGet"]["port"] == "health", container[probe]
+          PYTHON
+
       - name: Check webhook HA defaults and excluded namespaces
         run: |
           helm template hami-dra ./charts/hami-dra --namespace hami-dra-system \
