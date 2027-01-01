@@ -39,7 +39,7 @@ monitor:
 - `enabled`: Enable or disable the monitor component (default: `true`)
 - `replicas`: Number of monitor pod replicas (default: `1`)
 - `logLevel`: Log verbosity level (default: `2`)
-- `metricsBindAddress`: Address and port for metrics endpoint (default: `:8080`)
+- `metricsBindAddress`: Address and port for metrics endpoint (default: `:8080`). Set to `"0"` to disable metrics serving while keeping health and readiness probes active.
 - `healthProbeBindAddress`: Address and port for health probe endpoints (default: `:8000`)
 - `kubeAPIQPS`: QPS limit for Kubernetes API client (default: `40.0`)
 - `kubeAPIBurst`: Burst limit for Kubernetes API client (default: `60`)

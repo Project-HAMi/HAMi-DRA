@@ -1,5 +1,5 @@
 {{- if .Values.monitor.enabled }}
-{{- $metrics := .Values.monitor.metricsBindAddress | default ":8080" }}
+{{- $metrics := get .Values.monitor "metricsBindAddress" | toString | default ":8080" }}
 {{- $health := .Values.monitor.healthProbeBindAddress | default ":8000" }}
 apiVersion: apps/v1
 kind: Deployment
