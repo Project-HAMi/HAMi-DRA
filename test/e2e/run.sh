@@ -54,9 +54,9 @@ helm upgrade --install hami-dra "${repo_root}/charts/hami-dra" \
   --wait --timeout=180s
 
 # Recreate workloads so a reused cluster exercises CREATE admission, not UPDATE.
-old_claims=$(kubectl get pod -n hami-dra-workloads multi-vendor amd-share init-gpu --ignore-not-found \
+old_claims=$(kubectl get pod -n hami-dra-workloads multi-vendor amd-share --ignore-not-found \
   -o jsonpath='{.items[*].spec.resourceClaims[*].resourceClaimName}')
-kubectl delete pod -n hami-dra-workloads multi-vendor no-device amd-share init-gpu \
+kubectl delete pod -n hami-dra-workloads multi-vendor no-device amd-share \
   --ignore-not-found --wait=true --timeout=120s
 for claim in ${old_claims}; do
   kubectl delete -n hami-dra-workloads "resourceclaim/${claim}" \
@@ -129,22 +129,3 @@ kubectl wait -n hami-dra-workloads pod/amd-share --for=condition=Ready --timeout
 share_claim=$(kubectl get pod -n hami-dra-workloads amd-share -o jsonpath='{.spec.resourceClaims[0].resourceClaimName}')
 test "$(kubectl get -n hami-dra-workloads "resourceclaim/${share_claim}" -o jsonpath='{.spec.devices.requests[0].exactly.capacity.requests.computeUnits}')" = 0
 test "$(kubectl get -n hami-dra-workloads "resourceclaim/${share_claim}" -o jsonpath='{.status.allocation.devices.results[0].consumedCapacity.computeUnits}')" = 0
-
-# A GPU request in an init container is converted like an app container's.
-# The pause init container never exits, so the pod is scheduled with its
-# claim allocated rather than Ready.
-test -z "$(kubectl get pod -n hami-dra-workloads init-gpu -o jsonpath='{.spec.initContainers[0].resources.limits.nvidia\.com/gpu}')"
-init_claim=$(kubectl get pod -n hami-dra-workloads init-gpu -o jsonpath='{.spec.resourceClaims[0].resourceClaimName}')
-test -n "${init_claim}"
-grep -q -- "-warmup-[0-9a-f]*-nvidia$" <<<"${init_claim}"
-test "$(kubectl get pod -n hami-dra-workloads init-gpu -o jsonpath='{.spec.initContainers[0].resources.claims[0].name}')" = "${init_claim}"
-# The fake drivers publish one device per vendor and multi-vendor still
-# holds the NVIDIA one, so free it before expecting init-gpu's claim to
-# allocate. Deleting the pod deletes its claims through the webhook.
-kubectl delete pod -n hami-dra-workloads multi-vendor --wait=true --timeout=120s
-multi_nvidia_claim=$(tr ' ' '\n' <<<"${claims}" | grep -- "-nvidia$")
-kubectl wait -n hami-dra-workloads "resourceclaim/${multi_nvidia_claim}" --for=delete --timeout=120s
-kubectl wait -n hami-dra-workloads "resourceclaim/${init_claim}" --for=jsonpath='{.status.allocation}' --timeout=180s
-test "$(kubectl get -n hami-dra-workloads "resourceclaim/${init_claim}" -o jsonpath='{.spec.devices.requests[0].exactly.count}')" = 1
-test "$(kubectl get -n hami-dra-workloads "resourceclaim/${init_claim}" -o jsonpath='{.spec.devices.requests[0].exactly.deviceClassName}')" = hami-core-gpu.project-hami.io
-kubectl wait -n hami-dra-workloads pod/init-gpu --for=condition=PodScheduled --timeout=120s

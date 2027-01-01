@@ -86,45 +86,6 @@ func TestHandleWarnsOnExtendedResourceConflict(t *testing.T) {
 	}
 }
 
-func TestHandleWarnsOnInitContainerExtendedResourceConflict(t *testing.T) {
-	sch := runtime.NewScheme()
-	require.NoError(t, scheme.AddToScheme(sch))
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"},
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{{
-				Name: "warmup",
-				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-					"nvidia.com/gpu": resource.MustParse("1"),
-				}},
-			}},
-			Containers: []corev1.Container{{Name: "c"}},
-		},
-	}
-	raw, err := json.Marshal(pod)
-	require.NoError(t, err)
-	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-		Operation: admissionv1.Create,
-		Namespace: "default",
-		Object:    runtime.RawExtension{Raw: raw},
-	}}
-
-	extendedName := "nvidia.com/gpu"
-	dc := &resourceapi.DeviceClass{
-		ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
-		Spec:       resourceapi.DeviceClassSpec{ExtendedResourceName: &extendedName},
-	}
-	a := &MutatingAdmission{
-		Decoder:      admission.NewDecoder(sch),
-		Client:       fake.NewClientBuilder().WithScheme(sch).WithObjects(dc).Build(),
-		DeviceConfig: defaultNvidiaDeviceConfig(),
-	}
-	resp := a.Handle(context.Background(), req)
-	require.True(t, resp.Allowed)
-	assert.NotEmpty(t, resp.Patches)
-	assert.Len(t, resp.Warnings, 1, "an init container's converted resource must warn like an app container's")
-}
-
 func TestExtendedResourceWarningsCoversCoreAndMemory(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))

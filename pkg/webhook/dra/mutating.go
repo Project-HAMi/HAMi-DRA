@@ -84,20 +84,31 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	needPatch := false
 	createdList := []string{}
 	asTemplate := a.ResourceClaimTemplate
-	warnings := ExtendedResourceWarnings(ctx, a.Client, a.configs(), append(slices.Clone(pod.Spec.Containers), pod.Spec.InitContainers...))
+	warnings := ExtendedResourceWarnings(ctx, a.Client, a.configs(), slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers))
 	for _, w := range warnings {
 		klog.Warningf("Pod(%s/%s): %s", req.Namespace, pod.Name, w)
 	}
 
-	convertedInit, err := a.convertContainers(ctx, pod, pod.Spec.InitContainers, &createdList, asTemplate)
-	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range containers {
+			container := &containers[i]
+			rcNames, err := a.handleContainer(ctx, container, pod, &createdList, asTemplate)
+			if err != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
+			}
+			for _, rcName := range rcNames {
+				needPatch = true
+				container.Resources.Claims = append(container.Resources.Claims, corev1.ResourceClaim{Name: rcName})
+				podClaim := corev1.PodResourceClaim{Name: rcName}
+				if asTemplate {
+					podClaim.ResourceClaimTemplateName = &rcName
+				} else {
+					podClaim.ResourceClaimName = &rcName
+				}
+				pod.Spec.ResourceClaims = append(pod.Spec.ResourceClaims, podClaim)
+			}
+		}
 	}
-	convertedApp, err := a.convertContainers(ctx, pod, pod.Spec.Containers, &createdList, asTemplate)
-	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
-	}
-	needPatch = convertedInit || convertedApp
 
 	klog.V(5).InfoS("Pod after patching", "pod", pod)
 	if !needPatch {
@@ -117,33 +128,6 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledBytes).WithWarnings(warnings...)
 }
 
-// convertContainers converts the extended resources of every container in
-// containers, appending a claim reference to each converted container and to
-// the pod. containers must be one of the pod's own slices (Containers or
-// InitContainers) so the mutations land in the pod that gets marshaled.
-func (a *MutatingAdmission) convertContainers(ctx context.Context, pod *corev1.Pod, containers []corev1.Container, createdClaims *[]string, asTemplate bool) (bool, error) {
-	needPatch := false
-	for i := range containers {
-		container := &containers[i]
-		rcNames, err := a.handleContainer(ctx, container, pod, createdClaims, asTemplate)
-		if err != nil {
-			return needPatch, err
-		}
-		for _, rcName := range rcNames {
-			needPatch = true
-			container.Resources.Claims = append(container.Resources.Claims, corev1.ResourceClaim{Name: rcName})
-			podClaim := corev1.PodResourceClaim{Name: rcName}
-			if asTemplate {
-				podClaim.ResourceClaimTemplateName = &rcName
-			} else {
-				podClaim.ResourceClaimName = &rcName
-			}
-			pod.Spec.ResourceClaims = append(pod.Spec.ResourceClaims, podClaim)
-		}
-	}
-	return needPatch, nil
-}
-
 // handleUpdate strips the converted resources again when a pod that already
 // got its claims is re-applied, since pod resources can't change after create.
 // For the same reason a resource the stored pod still has, such as a priority
@@ -155,9 +139,8 @@ func (a *MutatingAdmission) handleUpdate(req admission.Request, pod *corev1.Pod)
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	stripped := stripConverted(pod.Spec.Containers, stored.Spec.Containers, a.configs())
-	stripped = stripConverted(pod.Spec.InitContainers, stored.Spec.InitContainers, a.configs()) || stripped
-	if !stripped {
+	initStripped := stripConverted(pod.Spec.InitContainers, stored.Spec.InitContainers, a.configs())
+	if !stripConverted(pod.Spec.Containers, stored.Spec.Containers, a.configs()) && !initStripped {
 		return admission.Allowed("")
 	}
 	marshaledBytes, err := json.Marshal(pod)

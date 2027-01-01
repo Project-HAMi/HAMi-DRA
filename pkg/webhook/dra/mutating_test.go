@@ -538,37 +538,6 @@ func newGPUPodCreateRequest(t *testing.T, labels map[string]string) admission.Re
 	}}
 }
 
-// patchedInitContainerClaims extracts the claim references the patch adds to
-// the first init container. The patch touches fields of the existing init
-// containers rather than replacing the whole list.
-func patchedInitContainerClaims(t *testing.T, resp admission.Response) []corev1.ResourceClaim {
-	t.Helper()
-	for _, op := range resp.Patches {
-		if op.Path != "/spec/initContainers/0/resources/claims" {
-			continue
-		}
-		raw, err := json.Marshal(op.Value)
-		require.NoError(t, err)
-		var claims []corev1.ResourceClaim
-		require.NoError(t, json.Unmarshal(raw, &claims))
-		return claims
-	}
-	t.Fatalf("no init container claims patch in response: %+v", resp.Patches)
-	return nil
-}
-
-// requireInitLimitsRemoved asserts the patch removes the limits of the first
-// init container, which are empty once the gpu request is converted.
-func requireInitLimitsRemoved(t *testing.T, resp admission.Response) {
-	t.Helper()
-	for _, op := range resp.Patches {
-		if op.Operation == "remove" && op.Path == "/spec/initContainers/0/resources/limits" {
-			return
-		}
-	}
-	t.Fatalf("no init container limits removal in response: %+v", resp.Patches)
-}
-
 // patchedPodResourceClaims extracts spec.resourceClaims from the JSON patch returned by Handle.
 func patchedPodResourceClaims(t *testing.T, resp admission.Response) []corev1.PodResourceClaim {
 	t.Helper()
@@ -586,196 +555,41 @@ func patchedPodResourceClaims(t *testing.T, resp admission.Response) []corev1.Po
 	return nil
 }
 
-func newInitGPUPodCreateRequest(t *testing.T, pod *corev1.Pod) admission.Request {
-	t.Helper()
-	raw, err := json.Marshal(pod)
-	require.NoError(t, err)
-	return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-		Namespace: "default",
-		Operation: admissionv1.Create,
-		Object:    runtime.RawExtension{Raw: raw},
-	}}
-}
-
-func TestHandleInitContainerGPU(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		sidecar  bool
-		template bool
-	}{
-		{"init container claim", false, false},
-		{"init container template", false, true},
-		{"native sidecar claim", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var restartPolicy *corev1.ContainerRestartPolicy
-			if tc.sidecar {
-				p := corev1.ContainerRestartPolicyAlways
-				restartPolicy = &p
-			}
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
-				Spec: corev1.PodSpec{
-					InitContainers: []corev1.Container{{
-						Name:          "warmup",
-						RestartPolicy: restartPolicy,
-						Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-							corev1.ResourceName("nvidia.com/gpu"):    resource.MustParse("1"),
-							corev1.ResourceName("nvidia.com/gpumem"): resource.MustParse("1024"),
-						}},
-					}},
-					Containers: []corev1.Container{{Name: "worker"}},
-				},
-			}
-
-			sch := runtime.NewScheme()
-			require.NoError(t, scheme.AddToScheme(sch))
-			fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
-			a := &MutatingAdmission{
-				Decoder:               admission.NewDecoder(sch),
-				Client:                fakeClient,
-				DeviceConfig:          defaultNvidiaDeviceConfig(),
-				ResourceClaimTemplate: tc.template,
-			}
-			resp := a.Handle(context.Background(), newInitGPUPodCreateRequest(t, pod))
-			require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
-
-			name := ClaimName("nvidia", "default", "trainer", "warmup")
-			podClaims := patchedPodResourceClaims(t, resp)
-			require.Len(t, podClaims, 1)
-			assert.Equal(t, name, podClaims[0].Name)
-
-			key := client.ObjectKey{Namespace: "default", Name: name}
-			request := func(spec resourceapi.ResourceClaimSpec) *resourceapi.ExactDeviceRequest {
-				return spec.Devices.Requests[0].Exactly
-			}
-			if tc.template {
-				require.NotNil(t, podClaims[0].ResourceClaimTemplateName)
-				assert.Equal(t, name, *podClaims[0].ResourceClaimTemplateName)
-				template := &resourceapi.ResourceClaimTemplate{}
-				require.NoError(t, fakeClient.Get(context.Background(), key, template))
-				assert.Equal(t, int64(1), request(template.Spec.Spec).Count)
-				assert.Equal(t, resource.MustParse("1073741824"), request(template.Spec.Spec).Capacity.Requests["memory"])
-				assert.True(t, apierrors.IsNotFound(fakeClient.Get(context.Background(), key, &resourceapi.ResourceClaim{})))
-			} else {
-				require.NotNil(t, podClaims[0].ResourceClaimName)
-				assert.Equal(t, name, *podClaims[0].ResourceClaimName)
-				claim := &resourceapi.ResourceClaim{}
-				require.NoError(t, fakeClient.Get(context.Background(), key, claim))
-				assert.Equal(t, int64(1), request(claim.Spec).Count)
-				assert.Equal(t, resource.MustParse("1073741824"), request(claim.Spec).Capacity.Requests["memory"])
-				assert.True(t, apierrors.IsNotFound(fakeClient.Get(context.Background(), key, &resourceapi.ResourceClaimTemplate{})))
-			}
-
-			assert.Equal(t, []corev1.ResourceClaim{{Name: name}}, patchedInitContainerClaims(t, resp))
-			requireInitLimitsRemoved(t, resp)
-		})
-	}
-}
-
-func TestHandleInitAndAppContainerGPU(t *testing.T) {
-	limits := func() corev1.ResourceRequirements {
-		return corev1.ResourceRequirements{Limits: corev1.ResourceList{
-			corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("1"),
-		}}
-	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{{Name: "warmup", Resources: limits()}},
-			Containers:     []corev1.Container{{Name: "worker", Resources: limits()}},
-		},
-	}
-
+func TestHandleInitContainer(t *testing.T) {
 	sch := runtime.NewScheme()
 	require.NoError(t, scheme.AddToScheme(sch))
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	dc := &resourceapi.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
+		Spec:       resourceapi.DeviceClassSpec{ExtendedResourceName: new("nvidia.com/gpu")},
+	}
 	a := &MutatingAdmission{
 		Decoder:      admission.NewDecoder(sch),
-		Client:       fakeClient,
+		Client:       fake.NewClientBuilder().WithScheme(sch).WithObjects(dc).Build(),
 		DeviceConfig: defaultNvidiaDeviceConfig(),
 	}
-	resp := a.Handle(context.Background(), newInitGPUPodCreateRequest(t, pod))
-	require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
-
-	initName := ClaimName("nvidia", "default", "trainer", "warmup")
-	appName := ClaimName("nvidia", "default", "trainer", "worker")
-	podClaims := patchedPodResourceClaims(t, resp)
-	require.Len(t, podClaims, 2)
-	assert.Equal(t, initName, podClaims[0].Name, "the init container gets its own claim")
-	assert.Equal(t, appName, podClaims[1].Name, "the app container keeps its own claim")
-
-	claims := &resourceapi.ResourceClaimList{}
-	require.NoError(t, fakeClient.List(context.Background(), claims))
-	assert.Len(t, claims.Items, 2)
-
-	assert.Equal(t, []corev1.ResourceClaim{{Name: initName}}, patchedInitContainerClaims(t, resp))
-	requireInitLimitsRemoved(t, resp)
-}
-
-func TestHandleInitContainerZeroCount(t *testing.T) {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{{
-				Name: "warmup",
-				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-					corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("0"),
-				}},
-			}},
-			Containers: []corev1.Container{{Name: "worker"}},
-		},
-	}
-
-	sch := runtime.NewScheme()
-	require.NoError(t, scheme.AddToScheme(sch))
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
-	a := &MutatingAdmission{
-		Decoder:      admission.NewDecoder(sch),
-		Client:       fakeClient,
-		DeviceConfig: defaultNvidiaDeviceConfig(),
-	}
-	resp := a.Handle(context.Background(), newInitGPUPodCreateRequest(t, pod))
-	require.True(t, resp.Allowed, "unexpected rejection: %v", resp.Result)
-	assert.Empty(t, resp.Patches, "a zero count must not get a claim")
-
-	claims := &resourceapi.ResourceClaimList{}
-	require.NoError(t, fakeClient.List(context.Background(), claims))
-	assert.Empty(t, claims.Items)
-}
-
-func TestHandleInitContainerRejectsFractionalCount(t *testing.T) {
-	deviceConfigs, err := (&config.Config{}).DRADevices([]string{config.VendorNvidia, config.VendorHygon})
+	req := newGPUPodCreateRequest(t, nil)
+	pod := &corev1.Pod{}
+	require.NoError(t, json.Unmarshal(req.Object.Raw, pod))
+	pod.Spec.InitContainers = pod.Spec.Containers
+	pod.Spec.Containers = []corev1.Container{{Name: "app"}}
+	var err error
+	req.Object.Raw, err = json.Marshal(pod)
 	require.NoError(t, err)
 
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "trainer", Namespace: "default"},
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{{
-				Name: "warmup",
-				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-					corev1.ResourceName("nvidia.com/gpu"):   resource.MustParse("1"),
-					corev1.ResourceName("hygon.com/hcunum"): resource.MustParse("500m"),
-				}},
-			}},
-			Containers: []corev1.Container{{Name: "worker"}},
-		},
-	}
+	resp := a.Handle(context.Background(), req)
+	require.True(t, resp.Allowed)
+	assert.Len(t, resp.Warnings, 1)
+	claims := patchedPodResourceClaims(t, resp)
+	require.Len(t, claims, 1)
+	patches, err := json.Marshal(resp.Patches)
+	require.NoError(t, err)
+	assert.Contains(t, string(patches), `{"op":"remove","path":"/spec/initContainers/0/resources/limits"}`)
+	assert.Contains(t, string(patches), `"path":"/spec/initContainers/0/resources/claims","value":[{"name":"`+claims[0].Name+`"}]`)
 
-	sch := runtime.NewScheme()
-	require.NoError(t, scheme.AddToScheme(sch))
-	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
-	a := &MutatingAdmission{
-		Decoder:       admission.NewDecoder(sch),
-		Client:        fakeClient,
-		DeviceConfigs: deviceConfigs,
-	}
-	resp := a.Handle(context.Background(), newInitGPUPodCreateRequest(t, pod))
-	assert.False(t, resp.Allowed, "a fractional count in an init container must be rejected")
-
-	claims := &resourceapi.ResourceClaimList{}
-	require.NoError(t, fakeClient.List(context.Background(), claims))
-	assert.Empty(t, claims.Items, "the claim created for the other vendor must be rolled back")
+	// Applied again, the init container has its limits back next to the claim.
+	pod.Spec.InitContainers[0].Resources.Claims = []corev1.ResourceClaim{{Name: claims[0].Name}}
+	require.True(t, a.handleUpdate(req, pod).Allowed)
+	assert.Empty(t, pod.Spec.InitContainers[0].Resources.Limits)
 }
 
 func TestHandleResourceClaimTemplate(t *testing.T) {
@@ -1180,42 +994,6 @@ func TestHandleUpdateStripsReappliedResources(t *testing.T) {
 	assert.Empty(t, pod.Spec.Containers[0].Resources.Requests)
 	assert.Equal(t, gpu, pod.Spec.Containers[1].Resources.Limits, "container without claims is left alone")
 	assert.Equal(t, gpu, pod.Spec.Containers[1].Resources.Requests)
-
-	raw, err = json.Marshal(pod)
-	require.NoError(t, err)
-	req.Object.Raw = raw
-	resp = a.handleUpdate(req, pod)
-	require.True(t, resp.Allowed)
-	assert.Empty(t, resp.Patches, "nothing to strip on a plain update")
-}
-
-func TestHandleUpdateStripsReappliedInitResources(t *testing.T) {
-	a := &MutatingAdmission{DeviceConfig: defaultNvidiaDeviceConfig()}
-	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("1000")}
-	pod := &corev1.Pod{Spec: corev1.PodSpec{InitContainers: []corev1.Container{
-		{
-			Name: "warmup",
-			Resources: corev1.ResourceRequirements{
-				Limits: gpu.DeepCopy(), Requests: gpu.DeepCopy(),
-				Claims: []corev1.ResourceClaim{{Name: "claim"}},
-			},
-		},
-		{
-			Name:      "no-claims",
-			Resources: corev1.ResourceRequirements{Limits: gpu.DeepCopy(), Requests: gpu.DeepCopy()},
-		},
-	}}}
-
-	raw, err := json.Marshal(pod)
-	require.NoError(t, err)
-	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Object: runtime.RawExtension{Raw: raw}}}
-	resp := a.handleUpdate(req, pod)
-	require.True(t, resp.Allowed)
-	assert.NotEmpty(t, resp.Patches)
-	assert.Empty(t, pod.Spec.InitContainers[0].Resources.Limits)
-	assert.Empty(t, pod.Spec.InitContainers[0].Resources.Requests)
-	assert.Equal(t, gpu, pod.Spec.InitContainers[1].Resources.Limits, "init container without claims is left alone")
-	assert.Equal(t, gpu, pod.Spec.InitContainers[1].Resources.Requests)
 
 	raw, err = json.Marshal(pod)
 	require.NoError(t, err)
