@@ -1030,3 +1030,101 @@ func TestCache_SliceGenerationFiltering(t *testing.T) {
 		t.Fatalf("expected 2 devices (nvidia gen1 + amd gen1) after deleting gen2, got %d", len(devices))
 	}
 }
+
+func TestCache_WholeDeviceAllocationWithoutConsumedCapacity(t *testing.T) {
+	c := NewCacheWithClient(fake.NewSimpleClientset())
+	nodeName := "node-1"
+	uuid := "AMD-GPU-0"
+
+	slice := &resourceapi.ResourceSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1-amd"},
+		Spec: resourceapi.ResourceSliceSpec{
+			NodeName: &nodeName,
+			Driver:   constants.AmdDraDriver,
+			Pool:     resourceapi.ResourcePool{Name: "node-1", Generation: 1},
+			Devices: []resourceapi.Device{{
+				Name: "gpu-0",
+				Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+					constants.DeviceAttributeUUID: {StringValue: &uuid},
+				},
+				Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
+					constants.DeviceCapacityComputeUnits: {Value: *resource.NewQuantity(32, resource.DecimalSI)},
+					constants.DeviceCapacityMemory:       {Value: *resource.NewQuantity(16<<30, resource.BinarySI)},
+				},
+			}},
+		},
+	}
+
+	// Exclusive whole-device DRA allocation sets ConsumedCapacity = nil.
+	claim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "whole-gpu-claim", Namespace: "default"},
+		Status: resourceapi.ResourceClaimStatus{
+			ReservedFor: []resourceapi.ResourceClaimConsumerReference{{
+				Resource: "pods",
+				Name:     "whole-gpu-pod",
+			}},
+			Allocation: &resourceapi.AllocationResult{
+				NodeSelector: &v1.NodeSelector{
+					NodeSelectorTerms: []v1.NodeSelectorTerm{{
+						MatchFields: []v1.NodeSelectorRequirement{{
+							Key:      "metadata.name",
+							Operator: v1.NodeSelectorOpIn,
+							Values:   []string{"node-1"},
+						}},
+					}},
+				},
+				Devices: resourceapi.DeviceAllocationResult{
+					Results: []resourceapi.DeviceRequestAllocationResult{{
+						Request:          "gpu",
+						Driver:           constants.AmdDraDriver,
+						Pool:             "node-1",
+						Device:           "gpu-0",
+						ConsumedCapacity: nil,
+					}},
+				},
+			},
+		},
+	}
+
+	// Admin access leaves the device free, so it must not count.
+	admin := claim.DeepCopy()
+	admin.Name = "admin-claim"
+	admin.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
+
+	c.onAddClaim(claim)
+	c.onAddClaim(admin)
+	before := *c.GetAllClaims()["default/whole-gpu-claim"].AllocationResults[0]
+	c.onAddSlice(slice)
+	// The collector reads the results without the lock.
+	if after := *c.GetAllClaims()["default/whole-gpu-claim"].AllocationResults[0]; after != before {
+		t.Fatalf("a slice changed a published result from %+v to %+v", before, after)
+	}
+
+	devices := c.NodeDevices.GetDevices("node-1")
+	if len(devices) != 1 {
+		t.Fatalf("expected 1 device, got %d", len(devices))
+	}
+	if devices[0].CoresUsed != 32 || devices[0].MemoryUsed != 16<<30 {
+		t.Fatalf("expected whole device capacity accounted (cores=32, memory=%d), got cores=%d, memory=%d",
+			16<<30, devices[0].CoresUsed, devices[0].MemoryUsed)
+	}
+	claims := c.NodeDevices.GetAllClaims()
+	alloc, ok := claims["default/whole-gpu-claim"]
+	if !ok || len(alloc.AllocationResults) != 1 {
+		t.Fatalf("expected 1 allocation result in claim cache, got %+v", alloc)
+	}
+
+	c.onDeleteClaim(claim)
+	devices = c.NodeDevices.GetDevices("node-1")
+	if devices[0].CoresUsed != 0 || devices[0].MemoryUsed != 0 {
+		t.Fatalf("expected usage released after claim deletion, got cores=%d, memory=%d",
+			devices[0].CoresUsed, devices[0].MemoryUsed)
+	}
+
+	c.onAddClaim(claim)
+	c.onDeleteClaim(admin)
+	if used := c.GetDevices("node-1")[0]; used.CoresUsed != 32 || used.MemoryUsed != 16<<30 {
+		t.Fatalf("expected the admin claim's deletion to keep the whole device in use, got cores=%d, memory=%d",
+			used.CoresUsed, used.MemoryUsed)
+	}
+}
