@@ -655,6 +655,35 @@ func TestHandleTaskZeroMemoryIsNoLimit(t *testing.T) {
 	assert.NotContains(t, rct.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests, resourceapi.QualifiedName("memory"))
 }
 
+func TestHandleTaskZeroCoresIsNoLimit(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	fakeClient := fake.NewClientBuilder().WithScheme(sch).Build()
+	cfgs, err := (&config.Config{Amd: config.AmdConfig{ReferenceComputeUnits: 304}}).DRADevices([]string{config.VendorAMD})
+	require.NoError(t, err)
+	admission := &MutatingAdmission{Client: fakeClient, DeviceConfigs: cfgs}
+	task := &vcv1alpha1.TaskSpec{
+		Name: "t",
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "c",
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				"amd.com/gpu":      resource.MustParse("1"),
+				"amd.com/gpumem":   resource.MustParse("8000"),
+				"amd.com/gpucores": resource.MustParse("0"),
+			}},
+		}}}},
+	}
+	job := &vcv1alpha1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "default"}}
+
+	names, _, err := admission.handleTask(context.Background(), task, job, nil)
+	require.NoError(t, err)
+	assert.Empty(t, task.Template.Spec.Containers[0].Resources.Limits, "every converted resource must be stripped")
+	rct := &resourceapi.ResourceClaimTemplate{}
+	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: names[0]}, rct))
+	cus, ok := rct.Spec.Spec.Devices.Requests[0].Exactly.Capacity.Requests["computeUnits"]
+	assert.True(t, ok && cus.IsZero(), "gpucores: 0 must ask for 0 computeUnits")
+}
+
 // kubectl apply patches a job as JSON merge patch, so a re-applied job has
 // its device resources back and the claims of its creation gone. The update
 // is converted again, reusing the job's template, without duplicating claims.

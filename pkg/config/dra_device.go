@@ -170,11 +170,8 @@ func (c *DRADeviceConfig) ConvertCores(coreQty resource.Quantity) (resource.Quan
 		return resource.Quantity{}, fmt.Errorf("referenceComputeUnits must be configured to convert %s requests", c.ResourceCoreName)
 	}
 	if c.ReferenceComputeUnits > 0 {
-		pct := coreQty.Value()
-		absolute := (pct*c.ReferenceComputeUnits + 99) / 100
-		if absolute < 1 {
-			absolute = 1
-		}
+		// Rounds up, so only 0, which sets no limit, stays 0.
+		absolute := (coreQty.Value()*c.ReferenceComputeUnits + 99) / 100
 		return *resource.NewQuantity(absolute, resource.DecimalSI), nil
 	}
 	return coreQty, nil
