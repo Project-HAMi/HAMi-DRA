@@ -84,27 +84,29 @@ func (a *MutatingAdmission) Handle(ctx context.Context, req admission.Request) a
 	needPatch := false
 	createdList := []string{}
 	asTemplate := a.ResourceClaimTemplate
-	warnings := ExtendedResourceWarnings(ctx, a.Client, a.configs(), pod.Spec.Containers)
+	warnings := ExtendedResourceWarnings(ctx, a.Client, a.configs(), slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers))
 	for _, w := range warnings {
 		klog.Warningf("Pod(%s/%s): %s", req.Namespace, pod.Name, w)
 	}
 
-	for i := range pod.Spec.Containers {
-		container := &pod.Spec.Containers[i]
-		rcNames, err := a.handleContainer(ctx, container, pod, &createdList, asTemplate)
-		if err != nil {
-			return admission.Errored(http.StatusInternalServerError, err)
-		}
-		for _, rcName := range rcNames {
-			needPatch = true
-			container.Resources.Claims = append(container.Resources.Claims, corev1.ResourceClaim{Name: rcName})
-			podClaim := corev1.PodResourceClaim{Name: rcName}
-			if asTemplate {
-				podClaim.ResourceClaimTemplateName = &rcName
-			} else {
-				podClaim.ResourceClaimName = &rcName
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range containers {
+			container := &containers[i]
+			rcNames, err := a.handleContainer(ctx, container, pod, &createdList, asTemplate)
+			if err != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
 			}
-			pod.Spec.ResourceClaims = append(pod.Spec.ResourceClaims, podClaim)
+			for _, rcName := range rcNames {
+				needPatch = true
+				container.Resources.Claims = append(container.Resources.Claims, corev1.ResourceClaim{Name: rcName})
+				podClaim := corev1.PodResourceClaim{Name: rcName}
+				if asTemplate {
+					podClaim.ResourceClaimTemplateName = &rcName
+				} else {
+					podClaim.ResourceClaimName = &rcName
+				}
+				pod.Spec.ResourceClaims = append(pod.Spec.ResourceClaims, podClaim)
+			}
 		}
 	}
 
@@ -137,7 +139,8 @@ func (a *MutatingAdmission) handleUpdate(req admission.Request, pod *corev1.Pod)
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	if !stripConverted(pod.Spec.Containers, stored.Spec.Containers, a.configs()) {
+	initStripped := stripConverted(pod.Spec.InitContainers, stored.Spec.InitContainers, a.configs())
+	if !stripConverted(pod.Spec.Containers, stored.Spec.Containers, a.configs()) && !initStripped {
 		return admission.Allowed("")
 	}
 	marshaledBytes, err := json.Marshal(pod)

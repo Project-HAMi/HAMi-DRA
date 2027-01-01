@@ -555,6 +555,43 @@ func patchedPodResourceClaims(t *testing.T, resp admission.Response) []corev1.Po
 	return nil
 }
 
+func TestHandleInitContainer(t *testing.T) {
+	sch := runtime.NewScheme()
+	require.NoError(t, scheme.AddToScheme(sch))
+	dc := &resourceapi.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
+		Spec:       resourceapi.DeviceClassSpec{ExtendedResourceName: new("nvidia.com/gpu")},
+	}
+	a := &MutatingAdmission{
+		Decoder:      admission.NewDecoder(sch),
+		Client:       fake.NewClientBuilder().WithScheme(sch).WithObjects(dc).Build(),
+		DeviceConfig: defaultNvidiaDeviceConfig(),
+	}
+	req := newGPUPodCreateRequest(t, nil)
+	pod := &corev1.Pod{}
+	require.NoError(t, json.Unmarshal(req.Object.Raw, pod))
+	pod.Spec.InitContainers = pod.Spec.Containers
+	pod.Spec.Containers = []corev1.Container{{Name: "app"}}
+	var err error
+	req.Object.Raw, err = json.Marshal(pod)
+	require.NoError(t, err)
+
+	resp := a.Handle(context.Background(), req)
+	require.True(t, resp.Allowed)
+	assert.Len(t, resp.Warnings, 1)
+	claims := patchedPodResourceClaims(t, resp)
+	require.Len(t, claims, 1)
+	patches, err := json.Marshal(resp.Patches)
+	require.NoError(t, err)
+	assert.Contains(t, string(patches), `{"op":"remove","path":"/spec/initContainers/0/resources/limits"}`)
+	assert.Contains(t, string(patches), `"path":"/spec/initContainers/0/resources/claims","value":[{"name":"`+claims[0].Name+`"}]`)
+
+	// Applied again, the init container has its limits back next to the claim.
+	pod.Spec.InitContainers[0].Resources.Claims = []corev1.ResourceClaim{{Name: claims[0].Name}}
+	require.True(t, a.handleUpdate(req, pod).Allowed)
+	assert.Empty(t, pod.Spec.InitContainers[0].Resources.Limits)
+}
+
 func TestHandleResourceClaimTemplate(t *testing.T) {
 	tests := []struct {
 		name         string
