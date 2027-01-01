@@ -173,28 +173,16 @@ func Run(ctx context.Context, opts *options.Options) error {
 	}
 	klog.Info("Cache is ready")
 
-	// Create a registry that only contains our custom metrics
-	// This prevents exposing Go runtime metrics (go_*, process_*, etc.)
-	customRegistry := prometheus.NewRegistry()
-
-	// Create metrics collector and register to registry
 	collector := metrics.NewCollector(cacheInstance, opts.LegacyMetrics, deviceTypes)
-	klog.Info("Registering metrics collector to registry")
-	customRegistry.MustRegister(collector)
-
-	// Create HTTP server for metrics with registry
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.HandlerFor(customRegistry, promhttp.HandlerOpts{}))
-	metricsServer := &http.Server{
-		Addr:    opts.MetricsBindAddress,
-		Handler: metricsMux,
+	metricsServer := newMetricsServer(opts.MetricsBindAddress, collector)
+	if metricsServer != nil {
+		go func() {
+			klog.Infof("Starting metrics server on %s", metricsServer.Addr)
+			if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				klog.Errorf("Metrics server failed: %v", err)
+			}
+		}()
 	}
-	go func() {
-		klog.Infof("Starting metrics server on %s", opts.MetricsBindAddress)
-		if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			klog.Errorf("Metrics server failed: %v", err)
-		}
-	}()
 
 	// Create monitor
 	monitor := NewMonitor(collector, opts.CollectInterval)
@@ -213,8 +201,10 @@ func Run(ctx context.Context, opts *options.Options) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-		klog.Errorf("Error shutting down metrics server: %v", err)
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+			klog.Errorf("Error shutting down metrics server: %v", err)
+		}
 	}
 
 	if err := healthServer.Shutdown(shutdownCtx); err != nil {
@@ -222,6 +212,19 @@ func Run(ctx context.Context, opts *options.Options) error {
 	}
 
 	return nil
+}
+
+func newMetricsServer(addr string, collector prometheus.Collector) *http.Server {
+	if addr == "0" {
+		return nil
+	}
+
+	// Use a separate registry to exclude Go runtime and process metrics.
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collector)
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	return &http.Server{Addr: addr, Handler: mux}
 }
 
 type Monitor struct {
